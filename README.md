@@ -55,5 +55,7 @@
 ## 五、双端无缝开发环境与快速开始
 
 - **公司电脑（Codespaces）+ 家里 Windows（WSL2 + RTX 5060 Ti 16GB）无缝衔接指南**：[docs/workflow-setup.md](docs/workflow-setup.md)
+- **第一性原理 + 费曼学习法概念体系与验收规划**：[docs/feynman-study-plan.md](docs/feynman-study-plan.md)
+- **费曼学习卡片目录与模板**：[notes/feynman/README.md](notes/feynman/README.md)
 - **Phase 1 实战代码入口**：[phase1/README.md](phase1/README.md)
 
