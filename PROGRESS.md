@@ -4,6 +4,15 @@
 
 ---
 
+## 当前断点（Hand-off，每次结束前花 2 分钟更新并 `git push`）
+
+- **当前阶段**：Phase 1 - 环境初始化与张量思维练习
+- **刚刚完成**：配置好 GitHub Codespaces (CPU) + 家里 WSL2 RTX 5060 Ti (`cu128`) 双端无缝脚手架
+- **下次第一步**：运行 `uv run python phase1/check_env.py` 验证环境，然后完成 `phase1/01_tensor_exercises.py` 中的 3 个张量练习
+- **运行环境 / 数据位置**：Codespaces (CPU) / 家里 WSL2 (RTX 5060 Ti 16GB)
+
+---
+
 ## 阶段打卡
 
 | 日期 | 所属阶段 | 完成内容 | 核心收获 / 踩坑记录 |

@@ -1,0 +1,58 @@
+[project]
+name = "llm-engineer-roadmap"
+version = "0.1.0"
+description = "LLM Algorithm & On-device AI Engineer Roadmap hands-on workspace"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy>=2.0",
+    "pandas>=2.2",
+    "matplotlib>=3.9",
+    "tqdm>=4.66",
+    "jupyterlab>=4.2",
+    "ipykernel>=6.29",
+    "pytest>=8.3",
+    "swanlab>=0.5",
+]
+
+[project.optional-dependencies]
+# 上班在 GitHub Codespaces (CPU) 运行: uv sync --extra cpu
+cpu = [
+    "torch>=2.7.0",
+]
+# 家里 WSL2 + RTX 5060 Ti 16GB (Blackwell sm_120) 运行: uv sync --extra cu128
+cu128 = [
+    "torch>=2.7.0",
+]
+
+[tool.uv]
+package = false
+conflicts = [
+    [
+        { extra = "cpu" },
+        { extra = "cu128" },
+    ],
+]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu128", extra = "cu128" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
