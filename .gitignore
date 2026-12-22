@@ -1,0 +1,59 @@
+# Python & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Secrets & Local Env
+.env
+.env.*
+!.env.example
+
+# Model Weights, Checkpoints & Experiment Logs (Never commit large binaries)
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.tflite
+models/
+checkpoints/
+outputs/
+runs/
+wandb/
+swanlog/
+
+# Large Datasets (use small sample files or download scripts instead)
+data/raw/
+data/processed/
+*.parquet
+*.arrow
+*.tar.gz
+*.zip
+
+# Android / NDK Build Artifacts (Phase 5)
+*.apk
+*.aab
+.gradle/
+local.properties
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/

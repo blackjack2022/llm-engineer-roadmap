@@ -49,3 +49,11 @@
 - [ ] **Phase 3**：完成开源模型（如 Qwen2.5-3B/7B）数据清洗、LoRA 微调、vLLM 部署与评测
 - [ ] **Phase 4**：跑通 DPO 或 GRPO 对齐实验，掌握模型显存计算与 DeepSpeed ZeRO
 - [ ] **Phase 5**：完成端侧量化（GGUF/INT4）并在 Android 真机跑通推理，输出性能评测报告
+
+---
+
+## 五、双端无缝开发环境与快速开始
+
+- **公司电脑（Codespaces）+ 家里 Windows（WSL2 + RTX 5060 Ti 16GB）无缝衔接指南**：[docs/workflow-setup.md](docs/workflow-setup.md)
+- **Phase 1 实战代码入口**：[phase1/README.md](phase1/README.md)
+
