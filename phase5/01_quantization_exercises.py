@@ -21,6 +21,9 @@ import torch.nn.functional as F
 def symmetric_quantize_int8(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """练习 1A：实现每行对称 INT8 量化（范围 [-127, 127]）。
 
+    为什么不用 [-128, 127]？
+        8-bit 补码多出一个 -128；舍弃 -128 取对称区间 [-127, 127]，就能让浮点 0.0 精确对应整数 0，计算最简。
+
     输入：
         w: 形状为 (rows, cols) 的二维浮点张量。
     输出：
@@ -30,9 +33,10 @@ def symmetric_quantize_int8(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor
 
     要求：
         1. 若 w 不是 2 维张量，抛出 ValueError。
-        2. 每行独立计算 scale = max(|row|) / 127.0；为防止全 0 行除以 0 产生 NaN，
-           需将 scale 下限截断到一个极小正数（如 1e-8）。
-        3. 计算 q = round(w / scale) 并截断到 [-127, 127]，转为 torch.int8。
+        2. 每行独立计算 scale = max(|row|) / 127.0（用 dim=-1, keepdim=True 保留 (rows, 1)
+           以便广播除法）；为防止全 0 行除以 0 产生 NaN，需将 scale 下限 clamp 到极小正数（如 1e-8）。
+        3. 计算 q = round(w / scale)（连续小数吸附到整数格，最大误差 0.5*scale）并 clamp 到 [-127, 127]
+           （防浮点误差算出 127.00001 转 int8 溢出），转为 torch.int8。
         4. 不使用 Python for 循环，使用向量化张量运算实现。
     """
     # TODO: 删除下方 NotImplementedError 并完成你的实现
@@ -56,9 +60,10 @@ def groupwise_fake_quantize_int4(w: torch.Tensor, group_size: int = 32) -> torch
     """练习 2：实现 Group-wise 分组对称 INT4 模拟量化（Fake Quantize，范围 [-7, 7]）。
 
     背景：
-        当一行权重中混入单个离群大值（如 50.0）时，整行共用 1 把 scale 会毁掉正常小权重。
-        把每行切分成若干长度为 group_size 的小组，每组各自计算 scale 并量化-反量化，
-        就能把离群值隔离在单个小组内。
+        - 为什么要分组？当一行权重中混入单个离群大值（如 50.0）时，整行共用 1 把 scale 会毁掉正常小权重。
+          把每行切分成若干长度为 group_size 的小组，每组各自计算 scale 并量化-反量化，就能把离群值关在笼子里。
+        - 为什么叫“模拟量化（Fake Quantize）”？PyTorch 原生没有通用的 INT4 计算核，因此先“浮点→INT4格→浮点”
+          来回走一趟，用来在写 C++/CUDA 打包代码前精准测量掉点程度。
 
     输入：
         w: 形状为 (rows, cols) 的二维浮点张量。
@@ -69,8 +74,8 @@ def groupwise_fake_quantize_int4(w: torch.Tensor, group_size: int = 32) -> torch
     要求：
         1. 若 w 不是 2 维张量、group_size <= 0、或 cols % group_size != 0，抛出 ValueError。
         2. 将 w reshape 为 (rows, cols // group_size, group_size)，在最后一维上做对称 INT4
-           量化（qmax = 7，scale 下限 1e-8，round 并 clamp 到 [-7, 7]），再乘回 scale 并
-           reshape 回 (rows, cols)。
+           量化（qmax = 7，scale 下限 1e-8 防除零变 NaN，round 吸附整数格并 clamp 到 [-7, 7] 防越界），
+           再乘回 scale 并 reshape 回 (rows, cols)。
     """
     # TODO: 删除下方 NotImplementedError 并完成你的实现
     raise NotImplementedError("请完成练习 2: groupwise_fake_quantize_int4")
@@ -94,7 +99,8 @@ def estimate_mobile_llm_budget(
             "max_decode_tokens_per_s": Decode 理论速度上限（Tokens/s）,
         }
 
-    物理公式推导：
+    物理公式推导（为什么上限是“带宽 ÷ 体积”？）：
+        Decode 阶段每吐出仅仅 1 个新字，都必须把整个模型权重从手机内存从头读到尾 1 遍。
         - weight_bytes = params_b * 1e9 * (bits_per_weight / 8.0)
         - weight_gb = weight_bytes / 1e9 = params_b * (bits_per_weight / 8.0)
         - max_decode_tokens_per_s = mem_bandwidth_gb_s / weight_gb
@@ -124,11 +130,14 @@ def distillation_loss(
     输出：
         标量 Loss 张量（0 维 Tensor），支持对 student_logits 反向传播。
 
-    数学定义：
+    数学定义与避坑理由：
         1. log_p_s = F.log_softmax(student_logits / T, dim=-1)
+           （痛点：先 softmax 再取 log 易下溢变 -inf/NaN；PyTorch 的 kl_div 约定第 1 参数直接传 log_softmax。）
         2. p_t     = F.softmax(teacher_logits.detach() / T, dim=-1)
-           （注意：对 teacher_logits 调用 .detach()，确保梯度绝不回传给教师模型！）
+           （教师只需普通概率 softmax；且必须 .detach() 切断梯度，教师是考官，绝不能被学生反传改坏！）
         3. kd_loss = F.kl_div(log_p_s, p_t, reduction="batchmean") * (T ** 2)
+           （reduction="batchmean" 只按 batch 平均，避免默认 "mean" 连类别数也除掉导致梯度缩水；
+             乘回 T^2 则是为了抵消 logits/T 带来的 1/T^2 梯度萎缩，保证软/硬标签量级平衡。）
         4. ce_loss = F.cross_entropy(student_logits, targets)
         5. total   = alpha * kd_loss + (1.0 - alpha) * ce_loss
 
@@ -181,6 +190,7 @@ def _check_symmetric_int8(device: torch.device) -> None:
 
     w_hat = dequantize_int8(q, scale)
     assert w_hat.shape == w.shape and w_hat.dtype == w.dtype, "反量化结果形状或 dtype 不匹配"
+    # 四舍五入吸附到最近整数格时，最坏情况刚好卡在两格正中间，因此误差理论上限是半格 (0.5 * scale)；1e-5 为浮点舍入容差。
     max_allowed_err = 0.5 * scale + 1e-5
     actual_err = (w - w_hat).abs()
     assert (actual_err <= max_allowed_err).all(), "反量化误差超过了理论半个刻度上限 (0.5 * scale)"

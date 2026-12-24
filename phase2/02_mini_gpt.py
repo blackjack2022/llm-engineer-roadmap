@@ -93,24 +93,30 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(dim))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # dim=-1 只在单个词自己的特征维归一化（避免跨词泄露）；
+        # keepdim=True 保持尾维为 1 以便后续广播相乘；+eps 防全零向量除零出 NaN；rsqrt 一步求 1/sqrt 更稳更快
         inv_rms = torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + self.eps)
         return x * inv_rms * self.weight
 
 
 def precompute_rope_cache(seq_len: int, head_dim: int, base: float = 10000.0) -> tuple[torch.Tensor, torch.Tensor]:
+    # 低维转得快（分辨近距）、高维转得慢（分辨远距），避免所有维度同速撞角度
     inv_freq = 1.0 / (base ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim))
     positions = torch.arange(seq_len, dtype=torch.float32)
+    # outer 外积生成 (位置, 维度对) 旋转角度表；cos/sin 保证二维旋转不改变向量长度
     angles = torch.outer(positions, inv_freq)
     return torch.cos(angles), torch.sin(angles)
 
 
 def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    # 0::2 / 1::2 把相邻维配成二维坐标 (x, y) 做旋转；unsqueeze 对齐 (1, 1, T, D/2) 广播到所有 B/H
     x_even = x[..., 0::2]
     x_odd = x[..., 1::2]
     cos_b = cos.unsqueeze(0).unsqueeze(0)
     sin_b = sin.unsqueeze(0).unsqueeze(0)
     out_even = x_even * cos_b - x_odd * sin_b
     out_odd = x_even * sin_b + x_odd * cos_b
+    # 用 stack + flatten(-2) 交错还原 [e0, o0, e1, o1, ...]；若错用 cat 会打乱相邻配对
     return torch.stack([out_even, out_odd], dim=-1).flatten(-2)
 
 
@@ -148,6 +154,7 @@ class CausalSelfAttention(nn.Module):
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
         bsz, t_q, _ = x.shape
 
+        # transpose(1, 2) 把头数 H 挪到 T 前面：@ 只乘最后两维，这样每个头才能独立并行算 (T_q, D) @ (D, T_k)
         q = self.wq(x).view(bsz, t_q, self.n_heads, self.head_dim).transpose(1, 2)
         k = self.wk(x).view(bsz, t_q, self.n_kv_heads, self.head_dim).transpose(1, 2)
         v = self.wv(x).view(bsz, t_q, self.n_kv_heads, self.head_dim).transpose(1, 2)
@@ -159,24 +166,32 @@ class CausalSelfAttention(nn.Module):
 
         if past_kv is not None:
             past_k, past_v = past_kv
+            # dim=2 是时间/序列维 T（形状为 B, H_kv, T, D），把新算的 K/V 追加到历史末尾
             k = torch.cat([past_k, k], dim=2)
             v = torch.cat([past_v, v], dim=2)
+        # 必须在 repeat_interleave 扩展前存缓存！否则显存开销直接退回 MHA
         present_kv = (k, v)
 
         if self.n_rep > 1:
+            # 沿头维 dim=1 复制对齐到 n_heads，否则 Q 与 K/V 头数不同无法做矩阵乘法
             k_exp = k.repeat_interleave(self.n_rep, dim=1)
             v_exp = v.repeat_interleave(self.n_rep, dim=1)
         else:
             k_exp, v_exp = k, v
 
         t_k = k_exp.shape[2]
+        # 除以 sqrt(head_dim) 把点积方差拉回 ~1，防止高维时 Softmax 饱和导致梯度消失
         scores = (q @ k_exp.transpose(-2, -1)) / math.sqrt(self.head_dim)
         if self.causal and t_q > 1:
+            # diagonal = t_k - t_q + 1 同时兼容全量前向 (t_q==t_k -> diagonal=1) 与分块预填充；
+            # 填 -inf 而非 0，因为 e^0=1 会漏未来权重，e^(-inf)=0 才会彻底清零
             mask = torch.triu(torch.ones(t_q, t_k, dtype=torch.bool, device=x.device), diagonal=t_k - t_q + 1)
             scores = scores.masked_fill(mask, float("-inf"))
 
+        # dim=-1 按行归一化，使当前词对所有可见历史词的权重之和严格等于 1
         weights = F.softmax(scores, dim=-1)
         weights = self.attn_dropout(weights)
+        # transpose 只改索引视图不改内存顺序；不先调 .contiguous() 就调 .view() 会报错
         out = (weights @ v_exp).transpose(1, 2).contiguous().view(bsz, t_q, -1)
         return self.resid_dropout(self.wo(out)), present_kv
 
@@ -191,6 +206,7 @@ class ClassicMLP(nn.Module):
         self.dropout = nn.Dropout(config.dropout)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # 没有非线性激活函数 F.gelu，叠多少层 Linear 都会坍缩成 1 个普通矩阵
         return self.dropout(self.fc2(F.gelu(self.fc1(x))))
 
 
@@ -199,7 +215,9 @@ class SwiGLUMLP(nn.Module):
 
     def __init__(self, config: GPTConfig) -> None:
         super().__init__()
+        # 经典 FFN 是 2 个 d x 4d 矩阵 (=8d^2)；SwiGLU 有 3 个矩阵，按 8/3 倍缩宽才能总参数量基本持平
         raw_hidden = int(8 * config.d_model / 3)
+        # 向上对齐到 32 的倍数：方便 GPU Tensor Core 按块并行计算，避免尾块浪费
         hidden_dim = max(32, ((raw_hidden + 31) // 32) * 32)
         self.w_gate = nn.Linear(config.d_model, hidden_dim, bias=False)
         self.w_up = nn.Linear(config.d_model, hidden_dim, bias=False)
@@ -207,6 +225,7 @@ class SwiGLUMLP(nn.Module):
         self.dropout = nn.Dropout(config.dropout)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # SiLU(z)=z*sigmoid(z) 作为平滑“阀门”，逐元素控制 w_up 提取出的特征哪些放行、哪些抑制
         return self.dropout(self.w_down(F.silu(self.w_gate(x)) * self.w_up(x)))
 
 
@@ -246,6 +265,7 @@ class MiniGPT(nn.Module):
         else:
             self.pos_emb = None
             cos, sin = precompute_rope_cache(config.max_seq_len, config.d_model // config.n_heads)
+            # register_buffer：跟着模型自动搬到 CPU/GPU 但不参与优化器更新；persistent=False 不写进权重文件
             self.register_buffer("rope_cos", cos, persistent=False)
             self.register_buffer("rope_sin", sin, persistent=False)
 
@@ -259,6 +279,7 @@ class MiniGPT(nn.Module):
 
     @staticmethod
     def _init_weights(module: nn.Module) -> None:
+        # std=0.02 小方差初始化：防止第 0 步 logits 过大导致 Softmax 饱和、梯度断流（让初始 Loss 接近 ln(V)）
         if isinstance(module, nn.Linear):
             nn.init.normal_(module.weight, mean=0.0, std=0.02)
             if module.bias is not None:
@@ -300,6 +321,7 @@ class MiniGPT(nn.Module):
         logits = self.lm_head(self.final_norm(x))
         loss = None
         if targets is not None:
+            # F.cross_entropy 要求 2D (样本数, 类别数) 与 1D 标签；内部融合 log_softmax 防 log(0) 出 NaN
             loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), targets.reshape(-1))
         return logits, loss, present_kvs
 
@@ -324,19 +346,23 @@ class MiniGPT(nn.Module):
         for _ in range(max_new_tokens):
             next_logits = logits[:, -1, :]  # (B, V)
             if temperature <= 0.0:
+                # 贪心解码：永远选最高分，确定但容易死循环复读
                 next_token = torch.argmax(next_logits, dim=-1, keepdim=True)
             else:
+                # 温度缩放：<1 拉大差距（更稳），>1 抹平差距（更随机/发散）
                 scaled = next_logits / temperature
                 if top_k > 0:
+                    # Top-K 截断：把前 K 名以外的冷门垃圾词填成 -inf，防止小概率胡言乱语
                     k = min(top_k, scaled.size(-1))
                     top_vals, _ = torch.topk(scaled, k)
                     scaled = scaled.masked_fill(scaled < top_vals[:, -1:], float("-inf"))
                 probs = F.softmax(scaled, dim=-1)
+                # 按概率分布加权随机抽签（避免 argmax 的机械复读）
                 next_token = torch.multinomial(probs, num_samples=1)
 
             generated = torch.cat([generated, next_token], dim=1)
 
-            # Decode 阶段：如果超过上下文上限，滑窗重建 Cache；否则只送 1 个新 token
+            # Decode 阶段：如果超过上下文上限（RoPE/位置表长度有界），滑窗重建 Cache；否则只送 1 个新 token
             if cur_pos >= max_len:
                 ctx = generated[:, -(max_len - 1) :]
                 logits, _, past_kvs = self(ctx, past_kvs=None, start_pos=0)
@@ -390,6 +416,8 @@ def estimate_loss(
 
 
 def get_lr(step: int, max_steps: int, base_lr: float) -> float:
+    # 为什么需要 Warmup + 余弦退火？
+    # 开头参数随机、梯度噪声极大，步子太大会直接炸飞；后期接近谷底时逐步缩小步子，参数才能稳稳收敛
     warmup_steps = max(5, max_steps // 10)
     min_lr = base_lr * 0.1
     if step < warmup_steps:
@@ -455,6 +483,7 @@ def main() -> None:
     tokenizer = CharTokenizer(text)
     all_ids = torch.tensor(tokenizer.encode(text), dtype=torch.long)
     split_idx = int(0.9 * len(all_ids))
+    # 留出 10% 做 val_data（验证集，绝不参与训练背题）：用于抓“死记硬背（过拟合）”
     train_data = all_ids[:split_idx]
     val_data = all_ids[split_idx:]
 
@@ -520,10 +549,12 @@ def main() -> None:
             tokens_since_log = 0
 
         xb, yb = get_batch(train_data, args.batch_size, args.seq_len, device)
+        # PyTorch 默认会“累加”上一步的梯度；不先清零（set_to_none=True 还更省清零写入），更新方向就会越攒越歪
         optimizer.zero_grad(set_to_none=True)
         _, loss, _ = model(xb, targets=yb)
         assert loss is not None
         loss.backward()
+        # 梯度裁剪：防止偶尔撞上极端 batch 出现巨大梯度尖峰，把权重一下踢成 NaN
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         optimizer.step()
         tokens_since_log += args.batch_size * args.seq_len

@@ -42,18 +42,24 @@ def scaled_dot_product_attention(
     输出 Shape：
         out: (B, H, T_q, D)
 
-    实现提示：
+    实现提示（先想清“为什么要这么写，不写会怎样”）：
         1. 计算缩放点积分数：scores = (q @ k.transpose(-2, -1)) / math.sqrt(D)
+           - 为什么要 transpose(-2, -1)？q/k 最后两维都是 (T, D)，不把 k 转置成 (D, T) 就无法相乘得到 (T_q, T_k) 打分表。
+           - 为什么要除以 math.sqrt(D)？维度 D 越大点积方差越大，不缩放会让 Softmax 坍缩成极端 0/1 尖峰导致梯度消失。
            此时 scores 的形状为 (B, H, T_q, T_k)。
         2. 当 causal=True 且 T_q > 1 时，构造布尔上三角掩码屏蔽未来位置：
            mask = torch.triu(
                torch.ones(T_q, T_k, dtype=torch.bool, device=q.device),
                diagonal=T_k - T_q + 1,
            )
-           （小思考：为什么用 diagonal=T_k - T_q + 1？当 T_q == T_k 时它就是 diagonal=1；
-            当 T_q == 1 处于 Decode 阶段时，唯一的新 token 位于序列末尾，可以看全部 T_k 个历史，无需掩码。）
+           （小数字例：为什么用 diagonal=T_k - T_q + 1？
+            假设已有 3 个历史 + 新来 2 个词（T_q=2, T_k=5），则 diagonal=4：第 0 行新词只屏蔽列 4，第 1 行新词可看全 0..4；
+            当 T_q == T_k 时它自动退化为 diagonal=1；
+            当 T_q == 1 处于 Decode 阶段时，唯一的新 token 位于末尾，可以看全部 T_k 个历史，无需掩码。）
            用 scores = scores.masked_fill(mask, float("-inf")) 填入负无穷。
+           （为什么不能填 0？因为 e^0 = 1 仍会分走注意力权重；只有 e^(-inf) = 0 才能彻底屏蔽未来。）
         3. 沿最后一维做 Softmax：weights = F.softmax(scores, dim=-1)。
+           （为什么是 dim=-1？因为最后一维是“当前词看向的所有历史键”，必须按行归一化让行和为 1；用错维度会破坏概率分布。）
         4. 返回 weights @ v。
     """
     # TODO: 删除下方 NotImplementedError 并完成你的实现
@@ -80,10 +86,13 @@ def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float = 1e-6) -> torch.
     输出 Shape：
         与 x 形状完全相同 (..., D)
 
-    实现提示：
+    实现提示（先想清“为什么要这么写，不写会怎样”）：
         1. 计算均方值：mean_sq = x.pow(2).mean(dim=-1, keepdim=True)
+           - 为什么 dim=-1？只在单个词自己的特征维 D 内求均方，避免跨 token 平均导致信息泄漏。
+           - 为什么 keepdim=True？如果不保留长度为 1 的尾维，结果从 (..., D) 坍缩成 (...)，后续 x * inv_rms 会因形状对不上报错。
         2. 用 torch.rsqrt(mean_sq + eps) 一步求 1 / sqrt(...)，比 1 / torch.sqrt 更快更稳。
-        3. 返回 x * inv_rms * weight（利用广播机制自动对齐 weight）。
+           - 为什么 eps 必须加在根号内？防止全零向量导致 1 / sqrt(0) = Inf / NaN。
+        3. 返回 x * inv_rms * weight（利用广播机制自动对齐 weight；weight 允许网络把幅度拉回 1 后再按通道微调大小）。
     """
     # TODO: 删除下方 NotImplementedError 并完成你的实现
     raise NotImplementedError("请完成练习 2: rms_norm")
@@ -102,6 +111,7 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
             out_even = x_even * cos - x_odd * sin
             out_odd  = x_even * sin + x_odd * cos
         再把 (out_even, out_odd) 交错还原回原维度顺序。
+        （为什么是 cos/sin？这是二维平面保持长度不变的旋转公式，旋转后 Q·K 内积只取决于相对位置差 m - n。）
 
     输入 Shape：
         x:   (B, H, T, D)   -- 注意力里的 Q 或 K 张量，保证 D 为偶数
@@ -111,13 +121,16 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
     输出 Shape：
         与 x 形状完全相同 (B, H, T, D)
 
-    实现提示：
+    实现提示（先想清“为什么要这么写，不写会怎样”）：
         1. 切片拆出偶数位和奇数位：x_even = x[..., 0::2]，x_odd = x[..., 1::2]，形状均为 (B, H, T, D // 2)。
+           （为什么用步长 2 切片？把相邻两维配成二维坐标 (x, y) 才能做平面旋转。）
         2. 将 cos 和 sin 升维到 (1, 1, T, D // 2) 以广播到所有 batch 和 head：
            cos_b = cos.unsqueeze(0).unsqueeze(0)
            sin_b = sin.unsqueeze(0).unsqueeze(0)
+           （如果不补这两个长度 1 的维度，PyTorch 广播只对齐最右边，虽然部分情况碰巧能算，显式对齐 B/H 更清晰防错。）
         3. 按上方公式计算 out_even 和 out_odd。
         4. 用 torch.stack([out_even, out_odd], dim=-1).flatten(-2) 交错拼回 (B, H, T, D)。
+           （为什么不能用 torch.cat？cat 会把所有偶维放前半、奇维放后半，彻底打乱配对顺序！）
     """
     # TODO: 删除下方 NotImplementedError 并完成你的实现
     raise NotImplementedError("请完成练习 3: apply_rope")
@@ -150,15 +163,16 @@ def gqa_attention_with_kv_cache(
         - present_kv: (k_cache, v_cache)，形状必须为 (B, H_kv, T_past + T_q, D)
                       【关键要求】必须缓存扩展前的 H_kv 维，否则就浪费了 GQA 省下的显存！
 
-    实现提示：
+    实现提示（先想清“为什么要这么写，不写会怎样”）：
         1. 如果 past_kv 不为 None，解包 past_k, past_v，沿时间维 dim=2 拼接：
            k = torch.cat([past_k, k], dim=2)
            v = torch.cat([past_v, v], dim=2)
-        2. 立刻保存 present_kv = (k, v)（此时头数仍是 H_kv）。
+           （为什么是 dim=2？形状是 (B, H_kv, T, D)，下标 2 才是时间/序列维 T；拼错维度会把 batch 或头数搅乱。）
+        2. 立刻保存 present_kv = (k, v)（此时头数仍是 H_kv，如果等扩展后再存，显存开销会直接退回 MHA！）。
         3. 计算每组共享倍数 n_rep = H_q // H_kv；如果 n_rep > 1，用
            k_exp = k.repeat_interleave(n_rep, dim=1)
            v_exp = v.repeat_interleave(n_rep, dim=1)
-           把头数扩展到 H_q。
+           沿头维 dim=1 逐头复制对齐到 H_q（否则 Q 和 K/V 头数不相等，点积矩阵乘法会直接报错）。
         4. 直接复用你写好的 scaled_dot_product_attention(q, k_exp, v_exp, causal=causal) 得到 out。
         5. 返回 (out, present_kv)。
     """

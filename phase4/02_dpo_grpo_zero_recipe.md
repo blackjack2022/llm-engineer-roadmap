@@ -41,9 +41,9 @@ MODEL_ID = "Qwen/Qwen2.5-1.5B-Instruct"  # 显存充裕也可换成 Qwen/Qwen2.5
 # 1. 4-bit QLoRA 量化配置（基座仅占 ~1.1GB / 2.1GB）
 bnb_config = BitsAndBytesConfig(
     load_in_4bit=True,
-    bnb_4bit_quant_type="nf4",
-    bnb_4bit_use_double_quant=True,
-    bnb_4bit_compute_dtype=torch.bfloat16,
+    bnb_4bit_quant_type="nf4",            # 神经网络权重多呈正态分布，NF4 按正态分布分桶比普通 int4 更保精度
+    bnb_4bit_use_double_quant=True,       # 每组权重都要存一个缩放系数 scale；把 scale 再量化一次再省点显存
+    bnb_4bit_compute_dtype=torch.bfloat16, # 计算矩阵乘法时临时解压回 BF16，吃满 Tensor Core 速度且防溢出
 )
 
 tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
@@ -56,12 +56,14 @@ model = AutoModelForCausalLM.from_pretrained(
     device_map="auto",
     torch_dtype=torch.bfloat16,
 )
-model.config.use_cache = False  # 开启 Gradient Checkpointing 时必须关闭 KV Cache
+# 为什么必须关 use_cache？KV Cache 是为“推理逐字生成”缓存历史 K/V 的；
+# 训练开启 Gradient Checkpointing 会丢弃中间激活值并重算，开着它既白占显存又会冲突报错！
+model.config.use_cache = False
 
 # 2. LoRA 配置（仅训练注意力与 MLP 投影层，不到 1% 参数）
 peft_config = LoraConfig(
-    r=16,
-    lora_alpha=32,
+    r=16,            # 低秩旁路矩阵的“通道宽度”（越大表达力越强，但参数和显存略增）
+    lora_alpha=32,   # 旁路输出的缩放倍数（工程经验常设为 2 * r）
     lora_dropout=0.05,
     target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
     bias="none",
@@ -76,7 +78,7 @@ training_args = DPOConfig(
     output_dir="outputs/qwen25-1.5b-dpo",
     beta=0.1,                         # 核心超参：KL 惩罚强度（破坏性实验 A 会改它！）
     per_device_train_batch_size=1,    # 单卡微批大小 = 1，压低激活值峰值
-    gradient_accumulation_steps=8,    # 梯度累积 8 步，等效 Batch Size = 8
+    gradient_accumulation_steps=8,    # 单卡塞不下大 batch，连跑 8 次微批累加梯度再更新，等效 Batch=8
     learning_rate=5e-5,               # DPO 学习率通常比 SFT 小 2~4 倍，防漂移
     num_train_epochs=1,
     bf16=True,
@@ -232,6 +234,17 @@ trainer.train()
 
 > **省钱建议**：周末在 AutoDL 租 2 张 RTX 4090（2×24GB，约 ¥4～6/小时），先在家里写好脚本并跑通 1 步冒烟，上云后只做 1 小时对比实验即可关机释放，总成本不到一杯奶茶钱。
 
+### 3.0 看 JSON 前先懂：这 6 个 DeepSpeed 旋钮是为了解决什么痛点？
+
+| 配置项 | 原始痛点（没有它会怎样？） | 一句话本质（核心解法） |
+| :--- | :--- | :--- |
+| `reduce_scatter` | 普通 `all-reduce` 会让每张卡都存下完整的总梯度，ZeRO-2 省不了显存。 | 求和后**顺便按卡切分**（每张卡只留自己那 1/N 梯度，配合 [00_mental_model.md](00_mental_model.md) §7.1）。 |
+| `allgather_partitions` | 每张卡用自己的 1/N 优化器更新完自己那 1/N 参数后，别人手里还是旧权重。 | 用 `all-gather` 把各卡更新好的碎片**拼回完整权重**供下一步前向使用。 |
+| `overlap_comm` | 等整张显卡算完再傻等网卡传数据，GPU 算力和网络带宽一半时间在干瞪眼。 | **计算与通信流水线重叠**：反向算第 `k` 层梯度时，后台同时把第 `k+1` 层的梯度传出去。 |
+| `*_bucket_size` (`2e8`) | 几百个小张量各发一次网络包，协议握手开销爆炸。 | **攒够一桶再发**（像外卖打包顺路送），`2e8` 个元素攒成大包一口气走完带宽。 |
+| `contiguous_gradients` | 碎小梯度散落在显存各处，既容易产生内存碎片，又没法直接发大包通信。 | 提前开一块**连续显存缓冲区**把梯度整齐排好队（减少碎片 + 加速通信）。 |
+| `stage3_prefetch_*` / `persistence_*` / `gather_16bit_*` | ZeRO-3 算到哪层才临时拉取哪层权重，容易让 GPU 停下来等网络；存模型时权重碎在多卡上。 | **`prefetch` 提前预取**下一层参数隐藏等待；**`persistence` 常驻小参数**（如 LayerNorm）省得反复拉；**`gather_16bit`** 保存 checkpoint 时把碎片拼回完整 `bf16` 权重文件。 |
+
 ### 3.1 `ds_config_zero2.json`（2～8 卡全参训练性价比之王）
 切分 **梯度（2B）+ 优化器状态（12B）**，通信量几乎与普通 DP 相同：
 
@@ -284,7 +297,8 @@ trainer.train()
 ```
 
 ### 3.3 2 卡启动命令（以全参微调 `Qwen2.5-1.5B` 为例）
-结合 HuggingFace `Trainer` / `DPOTrainer` 时，只需传入 `--deepspeed ds_config_zero2.json`（或在 `TrainingArguments` 中设置 `deepspeed="ds_config_zero2.json"`），并用 `deepspeed` 启动：
+结合 HuggingFace `Trainer` / `DPOTrainer` 时，只需传入 `--deepspeed ds_config_zero2.json`（或在 `TrainingArguments` 中设置 `deepspeed="ds_config_zero2.json"`），并用 `deepspeed` 启动。
+**为什么不能直接用 `python train.py`？** 因为多卡训练需要启动器一次性拉起 2 个独立进程，并自动注入 `RANK` / `LOCAL_RANK` / `MASTER_ADDR` 等环境变量，让两张显卡“找到彼此”建立通信组。
 
 ```bash
 # 方式 1：使用 DeepSpeed 启动器（2 张卡）

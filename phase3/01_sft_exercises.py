@@ -33,10 +33,15 @@ def build_prompt_masked_labels(
 ) -> torch.Tensor:
     """练习 1：根据 assistant_start_idx 构造 Prompt Masking 后的监督标签 labels。
 
+    为什么需要它？
+        痛点：全序列都算 Loss 会逼模型去背诵已知的 User 提问，浪费容量并稀释对答案的拟合；
+        本质：前向仍喂完整序列（读懂题干），但把 Prompt 位置设为 `-100`——PyTorch `CrossEntropyLoss`
+        默认 `ignore_index=-100`，遇到它直接跳过、梯度精确为 0，只批改 Assistant 答题区。
+
     输入：
         input_ids: 1D `(T,)` 或 2D `(B, T)` 的整型 Token ID 张量。
         assistant_start_idx: Assistant 回复开始的下标（包含该位置起都需要计算 Loss）。
-        ignore_index: 需要屏蔽的 Prompt 位置填充值，默认 `-100`（PyTorch CrossEntropyLoss 默认值）。
+        ignore_index: 需要屏蔽的 Prompt 位置填充值，默认 `-100`（PyTorch CrossEntropyLoss 默认跳过值）。
 
     输出：
         与 `input_ids` 同形状、同 dtype、同 device 的新张量 `labels`：
@@ -70,17 +75,22 @@ class LoRALinear(nn.Module):
     要求：
         1. `__init__(self, base_linear: nn.Linear, r: int = 4, alpha: float = 8.0)`:
            - 若 `r <= 0`，抛出 `ValueError`。
-           - 保存 `self.base_linear`，并把 `base_linear` 的所有参数冻结（`requires_grad = False`）。
+           - 保存 `self.base_linear`，并把 `base_linear` 的所有参数冻结（`requires_grad = False`）：
+             避免为大基座权重计算梯度和存优化器状态，这正是 LoRA 省显存的核心。
            - 保存 `self.r = r`、`self.alpha = alpha`、`self.scaling = alpha / r`、`self.merged = False`。
+             （除以 `r` 是为了归一化更新量级：把 `r` 调大时 `B@A` 求和项数变多，除以 `r` 后无需重新折腾学习率。）
            - 创建可训练参数 `self.lora_A`（形状 `(r, in_features)`，与 `base_linear.weight` 同 device/dtype），
-             使用非零随机初始化（例如 `nn.init.kaiming_uniform_(self.lora_A, a=math.sqrt(5))`）。
+             使用非零随机初始化（如 `nn.init.kaiming_uniform_(self.lora_A, a=math.sqrt(5))`）：
+             全零会导致 A/B 两边梯度全为 0 而锁死；该初始化是 PyTorch `nn.Linear` 默认方案，可稳住初始信号方差。
            - 创建可训练参数 `self.lora_B`（形状 `(out_features, r)`，与 `base_linear.weight` 同 device/dtype），
-             必须**全零初始化**（`nn.init.zeros_(self.lora_B)`），保证第 0 步与原模型输出 100% 一致。
+             必须**全零初始化**（`nn.init.zeros_(self.lora_B)`）：保证第 0 步 `ΔW = B @ A = 0`，不往原模型注入噪声。
         2. `forward(self, x: torch.Tensor) -> torch.Tensor`:
            - 若 `self.merged` 为 True，直接返回 `self.base_linear(x)`。
            - 否则返回 `self.base_linear(x) + self.scaling * ((x @ self.lora_A.T) @ self.lora_B.T)`。
+             （先算 `x @ A.T` 可把中间张量压在极小的 `(..., r)`，避免直接拼出巨大的 `(out, in)` 矩阵。）
         3. `merge(self) -> None`:
-           - 必须具有**幂等性**：如果 `self.merged` 已经是 True，直接 `return`，防止重复叠加！
+           - 必须具有**幂等性**（调用 1 次和调用多次效果完全相同）：如果 `self.merged` 已经是 True，直接 `return`，
+             否则重复调用会把 `delta_w` 叠加两遍，直接把基座权重加歪！
            - 在 `torch.no_grad()` 上下文中，将 `self.scaling * (self.lora_B @ self.lora_A)` 加到
              `self.base_linear.weight` 上，然后设置 `self.merged = True`。
     """
@@ -110,6 +120,13 @@ def clean_and_dedup_samples(
     jaccard_threshold: float = 0.8,
 ) -> list[dict[str, str]]:
     """练习 3：对 SFT 样本列表执行质量过滤、精确去重与 3-gram Jaccard 模糊去重。
+
+    为什么要三步连用？
+        1) 长度过滤：空壳样本（如 `"{}"`）会教模型敷衍停机；
+        2) 精确去重：完全重复的样本会让模型反复背同一题（过拟合）；
+        3) 模糊去重：只改一个标点（`"登录按钮"` vs `"登录按钮！"`）会绕过精确去重。
+           把文本切成 3 字符重叠片段（3-gram，例 `"确认支付"` -> `{"确认支", "认支付"}`），
+           再用 Jaccard 相似度（交集 ÷ 并集，归一化到 `[0, 1]` 避免偏袒长句）就能精准揪出近似重复。
 
     输入：
         records: 样本列表，每条为 `{"instruction": str, "output": str}`。
@@ -147,10 +164,10 @@ def evaluate_json_predictions(
         golds: 对应的标准答案字典列表，长度为 N（若 `len(preds) != len(golds)` 或为空，抛出 `ValueError`）。
         required_keys: 必填字段名列表。若为 `None`，则对第 i 条样本默认取 `list(golds[i].keys())`。
 
-    逐条判定逻辑（短路归因，每条错题只归入最先触发的错误类型）：
-        1. 尝试 `json.loads(pred)`，且解析结果必须是 `dict`；否则记为 `error_type = "invalid_json"`。
+    逐条判定逻辑（短路漏斗归因，每条错题只归入最先触发的错误类型——因为不同病因要开不同药方：语法错靠洗格式、缺字段靠补 Schema、值错靠强领域数据）：
+        1. 尝试 `json.loads(pred)`，且解析结果必须是 `dict`（因为 `[]`、`123`、`"hi"` 虽是合法 JSON 但不是目标 UI 对象）；否则记为 `error_type = "invalid_json"`。
         2. 若 JSON 合法，检查是否包含该样本的全部必填字段；若有缺失，记为 `error_type = "missing_keys"`。
-        3. 若字段齐全，检查 `parsed == gold`；若不相等，记为 `error_type = "value_mismatch"`。
+        3. 若字段齐全，检查 `parsed == gold`（用字典相等而非字符串相等，避免误杀仅 key 顺序不同的正确 JSON）；若不相等，记为 `error_type = "value_mismatch"`。
         4. 三关全过才计入 Exact Match（不加入 `bad_cases`）。
 
     返回字典格式：

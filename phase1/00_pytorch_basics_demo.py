@@ -71,13 +71,13 @@ def demo_section_2(device: torch.device) -> None:
     print_banner("模块 2：stride 步长、reshape/view/unsqueeze/transpose 与广播")
     torch.manual_seed(42)
 
-    # 1) 亲眼看 stride（步长）如何实现零拷贝转置
+    # 1) stride（内存步长）：为了“转置大矩阵时不拷贝搬家”，底层只记每维走 1 格跳过几个元素
     mat = torch.arange(6, device=device).reshape(2, 3)
     mat_t = mat.transpose(0, 1)
     print(f"原始 mat (2, 3)  stride={mat.stride()}, is_contiguous={mat.is_contiguous()}")
     print(f"转置 mat_t (3,2) stride={mat_t.stride()}, is_contiguous={mat_t.is_contiguous()}\n")
 
-    # 2) reshape vs view 踩坑演示
+    # 2) reshape vs view：view 追求零拷贝所以强制要求内存连续；transpose 后不再连续，reshape 会自动兜底
     t = torch.arange(24, device=device).reshape(2, 3, 4)
     t_transposed = t.transpose(1, 2)  # (2, 3, 4) -> (2, 4, 3)
     try:
@@ -86,7 +86,7 @@ def demo_section_2(device: torch.device) -> None:
         print(f"[预期报错演示] transpose 后内存不连续，直接 view(2, 12) 失败: {exc}")
     show("改用 t_transposed.reshape(2, 12) 自动安全变形", t_transposed.reshape(2, 12))
 
-    # 3) unsqueeze / squeeze + 广播
+    # 3) unsqueeze / squeeze + 广播：不想把 (B, T) 的掩码真的复制 D 份浪费显存，补一个长度为 1 的维让 GPU 自动拉伸对齐
     emb = torch.ones(2, 3, 4, device=device)  # (B=2, T=3, D=4)
     attention_mask = torch.tensor(
         [[1.0, 1.0, 0.0], [1.0, 1.0, 1.0]], dtype=torch.float32, device=device
@@ -97,7 +97,7 @@ def demo_section_2(device: torch.device) -> None:
     show("emb * mask_3d 广播结果 (2, 3, 4)", masked_emb)
     show("mask_3d.squeeze(-1) 还原为 (2, 3)", mask_3d.squeeze(-1))
 
-    # 4) 归约运算 keepdim=True 在广播中的决定性作用
+    # 4) 轴归约（dim=-1 压扁最后一维）+ keepdim=True：保留长度为 1 才能和原矩阵对齐相减！
     scores = torch.tensor([[1.0, 4.0, 2.0], [10.0, 5.0, 8.0]], device=device)  # (2, 3)
     row_max_keep = scores.max(dim=-1, keepdim=True).values  # (2, 1)
     row_max_drop = scores.max(dim=-1).values  # (2,)
@@ -115,7 +115,7 @@ def demo_section_3(device: torch.device) -> None:
     print_banner("模块 3：矩阵乘法 (@/bmm)、上三角掩码 (triu/masked_fill) 与稳定 Softmax")
     torch.manual_seed(42)
 
-    # 1) 3D 批矩阵乘法：(B, M, K) @ (B, K, N) -> (B, M, N)
+    # 1) 3D 批矩阵乘法：用一条 GPU 指令同时算完 B 组矩阵乘法，替代慢吞吞的 Python for 循环
     a = torch.randn(2, 3, 4, device=device)
     b = torch.randn(2, 4, 2, device=device)
     out_matmul = a @ b
@@ -123,17 +123,17 @@ def demo_section_3(device: torch.device) -> None:
     show("a @ b (2, 3, 4) @ (2, 4, 2) -> (2, 3, 2)", out_matmul)
     print(f"a @ b 与 torch.bmm(a, b) 完全一致: {torch.allclose(out_matmul, out_bmm)}\n")
 
-    # 2) 上三角因果掩码：torch.triu + masked_fill
+    # 2) 上三角因果掩码：防止模型并行训练预测当前词时“偷看后面的词”，把未来位置填成 -inf（exp 后变 0）
     scores = torch.ones(2, 4, 4, device=device)
     causal_mask = torch.triu(
         torch.ones(4, 4, dtype=torch.bool, device=scores.device),
-        diagonal=1,  # 严格上三角 (j > i)；diagonal=0 会误伤主对角线！
+        diagonal=1,  # 严格上三角 (j > i)；diagonal=0 会误伤主对角线（连自己都不能看）！
     )
     masked_scores = scores.masked_fill(causal_mask, float("-inf"))
     show("causal_mask (diagonal=1, True 表示不能偷看的未来位置)", causal_mask)
     show("masked_scores = scores.masked_fill(causal_mask, -inf)", masked_scores)
 
-    # 3) 数值稳定 Softmax 拆解
+    # 3) 数值稳定 Softmax：直接算 exp(1000) 会炸成 inf，先减去本行最大值让指数最大只有 0，概率一模一样且绝不溢出
     logits = torch.tensor(
         [[1000.0, 1001.0, 999.0], [1.0, 2.0, 3.0]],
         dtype=torch.float32,

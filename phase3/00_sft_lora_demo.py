@@ -103,6 +103,11 @@ def run_section_1(device: torch.device) -> None:
     input_ids = torch.tensor([tokenizer.encode(full_tokens)], dtype=torch.long, device=device)
 
     # 1. 构造两种 labels：未做 Mask（全序列算 Loss） vs Prompt Masking（Prompt 部分置 -100）
+    # 【为什么要 Mask Prompt？】
+    #   痛点：如果对整段 ChatML 都算 Loss，模型会被迫花容量去“背诵 User 会问什么”，稀释对真正答案的拟合；
+    #   笨办法：直接删掉 User 提问只喂 Answer -> 不行，没题干模型不知道在回答什么；
+    #   本质：前向时整段都喂（读懂题干），算分时只批改 Assistant 答题区。
+    #   为什么偏偏用 -100？因为 PyTorch CrossEntropyLoss 默认 ignore_index=-100，命中直接跳过、梯度精确为 0。
     labels_unmasked = input_ids.clone()
     labels_masked = input_ids.clone()
     labels_masked[:, :assistant_start_idx] = -100
@@ -120,15 +125,23 @@ def run_section_1(device: torch.device) -> None:
         print(f"{pos:>3} | {tok:<16} | {tid:>8} | {l_un:>13} | {l_mk:>13}{tag}")
 
     # 2. 模拟 CausalLM 前向输出 logits: (B=1, T, V)
+    # 【什么是 logits？】模型在每个位置 t 给词表里所有 V 个词打出的“未归一化原始打分”，
+    #   后续 cross_entropy 会自动先做 softmax 转成概率，再看正确答案分到的概率有多低。
     torch.manual_seed(42)
     logits = torch.randn(1, len(full_tokens), tokenizer.vocab_size, device=device, requires_grad=True)
 
-    # CausalLM 标准错位（Shift）：用第 t 步的 logits 预测第 t+1 步的真实 token
+    # 【为什么要做错位（Shift）：shift_logits = [:, :-1] vs shift_labels = [:, 1:]？】
+    #   痛点：如果直接拿 logits[:, t] 和 labels[:, t] 比较，第 t 步输入里就已经看见了第 t 个词，
+    #         模型学到的是“照抄当前输入”（作弊），根本不会预测下一个词；
+    #   本质：错开 1 位——用看完 0..t 后的打分 logits[:, t] 去猜下一个真实词 labels[:, t+1]。
+    #   小例子：序列 [A, B, C] -> 预测对为 (logits[0]->B), (logits[1]->C)，最后一位没有“下一词”故去掉。
     shift_logits = logits[:, :-1, :].contiguous()
     shift_labels_unmasked = labels_unmasked[:, 1:].contiguous()
     shift_labels_masked = labels_masked[:, 1:].contiguous()
 
-    # 逐位置计算 loss（reduction="none"）以便观察哪些位置真正贡献了 Loss
+    # 【为什么要传 reduction="none"？】
+    #   默认 cross_entropy 会把所有位置的 Loss 平均成 1 个标量，看不出是哪一步在扣分；
+    #   设 reduction="none" 会保留每个预测步各自的 Loss，方便逐行打印验证 Prompt 位置是否真是 0.0000。
     per_tok_unmasked = F.cross_entropy(
         shift_logits.view(-1, tokenizer.vocab_size),
         shift_labels_unmasked.view(-1),
@@ -194,10 +207,14 @@ class DemoLoRALinear(nn.Module):
         self.base_linear = base_linear
         self.r = r
         self.alpha = alpha
+        # 【为什么要除以 r（scaling = alpha / r）而不是直接乘 1.0？】
+        #   痛点：当把低秩瓶颈 r 从 8 调大到 32 时，B@A 求和项数变多 4 倍，输出波动幅度也跟着变大；
+        #   本质：除以 r 做归一化，让你调 r 做实验时不用每次都重新折腾学习率。
         self.scaling = alpha / r
         self.merged = False
 
-        # 冻结基座权重：不计算梯度，也不需要存优化器状态
+        # 【为什么要冻结基座权重（requires_grad = False）？】
+        #   7B 模型如果放开全部权重，光梯度+优化器状态就要 ~100GB 显存；冻结后只给旁路 A/B 存状态。
         for param in self.base_linear.parameters():
             param.requires_grad = False
 
@@ -206,7 +223,12 @@ class DemoLoRALinear(nn.Module):
         device = base_linear.weight.device
         dtype = base_linear.weight.dtype
 
-        # A: (r, in_features) 随机初始化；B: (out_features, r) 全零初始化
+        # 【为什么 A 用 kaiming_uniform_，而 B 必须全零初始化？】
+        #   痛点 1（A、B 都全零）：反向传播时两边梯度全为 0，网络彻底锁死永远学不动；
+        #   痛点 2（A、B 都随机）：第 0 步 B@A 就是随机噪声，没开始训就先把预训练模型污染崩了；
+        #   本质：B=0 保证第 0 步输出和原模型 100% 一致（无损热启动），A 非零保证第 1 步梯度能流进 B。
+        #   为什么 A 选 kaiming_uniform_(a=sqrt(5)) 而不随便写 randn()*10？
+        #   太大会让激活值爆炸，这是 PyTorch nn.Linear 默认的方差控制初始化，能稳住每层信号尺度。
         self.lora_A = nn.Parameter(torch.empty(r, in_features, device=device, dtype=dtype))
         self.lora_B = nn.Parameter(torch.empty(out_features, r, device=device, dtype=dtype))
         nn.init.kaiming_uniform_(self.lora_A, a=math.sqrt(5))
@@ -220,13 +242,17 @@ class DemoLoRALinear(nn.Module):
         base_out = self.base_linear(x)
         if self.merged:
             return base_out
-        # x: (..., in_features) -> @ A^T: (..., r) -> @ B^T: (..., out_features)
+        # 【为什么先算 (x @ A.T) 再 @ B.T，而不是先算 (B @ A)？】
+        #   笨办法先算 B @ A 会立刻在显存里拼出巨大的 (out, in) 矩阵；
+        #   按 (x @ A.T) @ B.T 结合，中间结果只有极瘦的 (..., r)，计算量和显存都小得多！
+        #   Shape: (..., in_features) -> @ A^T: (..., r) -> @ B^T: (..., out_features)
         lora_out = (x @ self.lora_A.T) @ self.lora_B.T
         return base_out + self.scaling * lora_out
 
     @torch.no_grad()
     def merge_weights(self) -> None:
         """将 LoRA 旁路增量 delta_W = scaling * (B @ A) 永久合并回 base_linear.weight。"""
+        # 【幂等保护】如果没有这行判断，重复调用两次 merge_weights() 会把 delta_W 叠加两遍，直接把权重改坏！
         if self.merged:
             return
         delta_w = self.scaling * (self.lora_B @ self.lora_A)
@@ -293,6 +319,8 @@ def run_section_2(device: torch.device) -> None:
     print(f"  可训练参数占比   : {ratio:.2f}%  (< 5%!)")
 
     # 3. 合成一个小目标，训练 25 步验证梯度正常回传、Loss 稳定下降
+    # 【为什么要过滤 if p.requires_grad？】只把可训练的 LoRA 参数交给 AdamW，
+    #   否则优化器会白白为冻结的基座权重分配巨额状态显存（这正是 LoRA 省显存的核心所在）。
     target = torch.randn(16, dim, device=device)
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=2e-2)
 
@@ -335,7 +363,13 @@ def run_section_2(device: torch.device) -> None:
 
 
 def char_ngrams(text: str, n: int = 3) -> set[str]:
-    """把文本切成字符级 n-gram 集合（中英文通用，适合教学演示模糊去重）。"""
+    """把文本切成字符级 n-gram 集合（中英文通用，适合教学演示模糊去重）。
+
+    【为什么需要 n-gram？】
+      痛点：只用 `==` 比较整句话，多一个感叹号 `"！"` 就判为完全不同，近似重复全部漏网；
+      本质：用长度为 n 的滑动窗口把句子切碎成重叠小片段（如 n=3 时 `"确认支付"` -> `{"确认支", "认支付"}`），
+      哪怕改了一个标点，绝大部分片段依然重合。
+    """
     normalized = re.sub(r"\s+", "", text.lower())
     if len(normalized) < n:
         return {normalized} if normalized else set()
@@ -343,6 +377,13 @@ def char_ngrams(text: str, n: int = 3) -> set[str]:
 
 
 def jaccard_similarity(set_a: set[str], set_b: set[str]) -> float:
+    """Jaccard 相似度 = 交集大小 / 并集大小，结果落在 [0, 1]。
+
+    【为什么除以并集，而不直接数“共同片段个数 |A & B|”？】
+      痛点：长句子天生比短句子更容易撞上更多共同片段，直接计数不公平；
+      本质：除以并集 `|A | B|` 做归一化。例：`"确认支付"` `{"确认支","认支付"}` vs `"确认支付！"` 多了 `"支付！"`，
+      交集 2 / 并集 3 = 0.67。
+    """
     if not set_a and not set_b:
         return 1.0
     union = set_a | set_b
@@ -350,7 +391,12 @@ def jaccard_similarity(set_a: set[str], set_b: set[str]) -> float:
 
 
 def is_low_quality(text: str, min_len: int = 10) -> tuple[bool, str]:
-    """规则过滤器：拦截过短、截断、乱码/控制字符样本。"""
+    """规则过滤器：拦截过短、截断、乱码/控制字符样本。
+
+    【为什么要先用笨规则拦截脏数据？】
+      大模型会忠实模仿训练集中看到的任何模式：空壳 `"{}"` 会教会它敷衍输出，
+      乱码 `\ufffd` 和非法控制字符会污染词表概率，尾部 `"..."` 截断会教会它在 JSON 写到一半时直接停机。
+    """
     stripped = text.strip()
     if len(stripped) < min_len:
         return True, f"长度过短({len(stripped)} < {min_len})"
@@ -452,6 +498,9 @@ def run_section_3() -> None:
             stage1.append(rec)
 
     # Step 2: 精确去重（SHA-256）
+    # 【为什么用 sha256 哈希，而不直接把原文丢进 set？】
+    #   样本很长时直接存原文占内存；SHA-256 把任意长度文本压成固定 64 字符的“内容指纹”，查重更快更省内存。
+    #   局限（雪崩效应）：哪怕只改 1 个感叹号（如 V3_near_dup），SHA-256 也会完全不同，所以必须接 Step 3 模糊去重。
     stage2: list[dict[str, str]] = []
     seen_hashes: set[str] = set()
     print("\n[Step 2] 精确去重（Exact Deduplication）")
@@ -465,6 +514,9 @@ def run_section_3() -> None:
             stage2.append(rec)
 
     # Step 3: 3-gram Jaccard 模糊去重（MinHash 的核心相似度原型）
+    # 【为什么教学脚本里逐一两两比较，而工业界要用 MinHash？】
+    #   数据少时直接算两两 Jaccard 最直观；但 10 万条数据两两对比要算 10^10 次，算到天荒地老，
+    #   工业界会先用 MinHash 把每个集合压缩成短签名再分桶近似查重。
     stage3: list[dict[str, str]] = []
     kept_ngrams: list[tuple[str, set[str]]] = []
     jaccard_threshold = 0.80
@@ -485,6 +537,9 @@ def run_section_3() -> None:
             kept_ngrams.append((rec["id"], grams))
 
     # Step 4: 垂类 + 通用 Replay 混比（80% 垂类 + 20% 通用防灾难性遗忘）
+    # 【为什么算 Replay 条数要用 r / (1 - r)，而不是 len(stage3) * r？】
+    #   我们想要的是“混入后，Replay 占最终总数的 20%”：R / (V + R) = 0.2 -> R = V * 0.2 / 0.8。
+    #   小例子：若有 8 条垂类样本，直接乘 0.2 得 1.6 条只占 1.6/9.6 = 16.7%；按 0.2/0.8 算得 2 条，才正好 2/10 = 20%。
     target_replay_ratio = 0.20
     num_replay = max(1, round(len(stage3) * target_replay_ratio / (1.0 - target_replay_ratio)))
     rng = random.Random(42)
@@ -559,6 +614,12 @@ def run_section_4() -> None:
     for case in eval_cases:
         pred_raw = case["pred"]
         gold = case["gold"]
+        # 【为什么要把错误按“语法合法 -> 字段齐全 -> 值全对”三关漏斗分类，而不是只算一个总通过率？】
+        #   痛点：如果只看到“总准确率 33%”，根本不知道该洗数据、补 Schema 还是换模型；
+        #   本质：三类错误对应完全不同的修复手段——
+        #     1) invalid_json（如包了 ```json 废话或输出截断，或虽合法却是 []/123 不是 dict）：清洗训练格式；
+        #     2) missing_keys：补齐 Schema 字段约束样本；
+        #     3) value_mismatch：补强领域理解数据。
         try:
             parsed = json.loads(pred_raw)
             if not isinstance(parsed, dict):
@@ -588,6 +649,8 @@ def run_section_4() -> None:
             continue
 
         fields_complete += 1
+        # 【为什么比较 parsed == gold（字典相等），而不是直接比原始字符串？】
+        #   JSON 对象的键顺序不影响语义（如 T2 调换了 key 顺序），字符串比对会误杀完全正确的输出。
         if parsed == gold:
             exact_match += 1
         else:

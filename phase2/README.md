@@ -2,7 +2,13 @@
 
 对应学习计划：[phases/phase2-transformer-nanogpt.md](../phases/phase2-transformer-nanogpt.md) ｜ 学习方法：[docs/feynman-study-plan.md](../docs/feynman-study-plan.md)
 
-> **本阶段核心目标**：把现代大语言模型（GPT / Llama 3 / Qwen / DeepSeek）的每一块积木彻底拆开，用大白话和具体数字搞懂“为什么发明它”，亲手写出带 **GQA + RoPE + RMSNorm + SwiGLU + KV Cache** 的微型 GPT，并从零训练到收敛。
+> **本阶段核心目标**：把现代大语言模型（GPT / Llama 3 / Qwen / DeepSeek）的每一块积木彻底拆开，用大白话和具体数字搞懂“为什么发明它”：
+> - **GQA（分组查询注意力）**：多组问题共享少量历史笔记，省显存；
+> - **RoPE（旋转位置编码）**：用平面旋转角度记相对距离，长文本更好泛化；
+> - **RMSNorm（均方根归一化）**：省去减均值，快速把数值幅度拉回稳定区间；
+> - **SwiGLU（门控前馈网络）**：双支路乘法阀门，动态过滤特征与噪声；
+> - **KV Cache（键值缓存）**：缓存已算过的历史键值，避免生成每个新字时全量重算。
+> 最终亲手写出包含以上全部零件的微型 GPT，并从零训练到收敛。
 
 ---
 
@@ -11,9 +17,9 @@
 | 文件 | 对应步骤 / 任务 | 运行 / 阅读方式 |
 | :--- | :--- | :--- |
 | `00_mental_model.md` | **Step 1**：Phase 2 第一性原理概念总骨架（10 站完整因果链） | 先精读，边读边用小数字手算 |
-| `00_components_demo.py` | **Step 2**：5 大核心组件分段可运行演示（BPE / Attention / RoPE+RMSNorm+SwiGLU / GQA+KV Cache / Next-Token Loss） | `uv run python phase2/00_components_demo.py --section 1`（1~5 或 `all`） |
-| `01_attention_exercises.py` | **Step 3**：4 道渐进手写算子练习（SDPA / RMSNorm / RoPE / GQA+KV Cache，带自动单元测试） | `uv run python phase2/01_attention_exercises.py` |
-| `02_mini_gpt.py` | **Step 4 & 5**：完整微型 GPT 预训练与文本采样脚本（支持 `classic` vs `modern` 架构一键消融） | 见下方 CPU / GPU 与破坏性实验命令 |
+| `00_components_demo.py` | **Step 2**：5 大核心组件分段可运行演示（BPE 字节对分词 / 自注意力 / RoPE+RMSNorm+SwiGLU / GQA+KV Cache / 下一个词预测误差 Loss） | `uv run python phase2/00_components_demo.py --section 1`（1~5 或 `all`） |
+| `01_attention_exercises.py` | **Step 3**：4 道渐进手写算子练习（缩放点积注意力 SDPA / RMSNorm / RoPE / GQA+KV Cache，带自动单元测试） | `uv run python phase2/01_attention_exercises.py` |
+| `02_mini_gpt.py` | **Step 4 & 5**：完整微型 GPT 预训练与文本采样脚本（支持 `classic` vs `modern` 架构一键消融——像控制变量法一样只换架构零件看效果差距） | 见下方 CPU / GPU 与破坏性实验命令 |
 
 > 所有脚本均**零外部下载**（仅依赖 Python 标准库 + PyTorch + NumPy），自动适配公司 Codespaces CPU 与家里 WSL2 RTX 5060 Ti GPU。
 
@@ -84,18 +90,19 @@ uv run python phase2/02_mini_gpt.py --arch modern  --max-steps 600 --seed 42
 
 1. **实验 A（关闭因果掩码：信息泄漏）**：
    - 运行 `uv run python phase2/02_mini_gpt.py --arch modern --max-steps 200 --no-causal-mask`
-   - **预测与观察**：训练时模型直接“偷看”了未来答案，Loss 会离奇地暴跌到接近 `0`，但真到自回归生成文本时却胡言乱语。
+   - **预测与观察**：训练时模型直接“偷看”了未来答案，**Loss（预测误差分数，越小代表猜得越准）** 会离奇地暴跌到接近 `0`，但真到逐字自回归生成文本时（没有未来可看）却胡言乱语。
 2. **实验 B（去掉 $\sqrt{d_k}$ 缩放：Softmax 饱和坍缩）**：
-   - 查看 `00_components_demo.py --section 2` 中大维度（`d_k=512`）缩放前后的对比，或尝试在自己的 `01_attention_exercises.py` 里临时删掉 `/ math.sqrt(d_k)`，观察注意力权重退化成极端 `0 / 1` 尖峰。
+   - 其中 $d_k$ 是单个注意力头里查询/键向量的维度。查看 `00_components_demo.py --section 2` 中大维度（`d_k=512`）缩放前后的对比，或尝试在自己的 `01_attention_exercises.py` 里临时删掉 `/ math.sqrt(d_k)`，观察注意力权重退化成极端 `0 / 1` 尖峰（导致梯度断流、学不动）。
 3. **实验 C（温度 `temperature` 极端值对比）**：
-   - 对比 `--temperature 0.0`（贪心解码，确定性高但容易死循环重复）、`--temperature 0.8`（平衡流畅与多样性）与 `--temperature 2.5`（分布被抹平，胡言乱语）：
+   - **`temperature`（采样温度）** 是把原始打分除掉的一个正数旋钮：温度越小，最高分优势被急剧放大（分布变尖锐）；温度越大，高低分差距被抹平（分布变平坦）。
+   - 对比 `--temperature 0.0`（贪心解码，永远选最高分，确定性高但容易死循环重复）、`--temperature 0.8`（平衡流畅与多样性）与 `--temperature 2.5`（分布被抹平，胡言乱语）：
      ```bash
      uv run python phase2/02_mini_gpt.py --arch modern --max-steps 300 --temperature 0.0
      uv run python phase2/02_mini_gpt.py --arch modern --max-steps 300 --temperature 0.8
      uv run python phase2/02_mini_gpt.py --arch modern --max-steps 300 --temperature 2.5
      ```
 4. **实验 D（KV Cache 缓存了错误维度或忘拼历史）**：
-   - 在 `01_attention_exercises.py` 练习 4 中，观察如果不把 `past_k / past_v` 沿 `dim=2` 拼接、或错把扩展后的 `H_q` 存进 `present_kv`，单元测试会立即抓出数值偏差或显存冗余。
+   - 在 `01_attention_exercises.py` 练习 4 中，张量形状是 `(B, H, T, D)`（批次, 头数, 序列长度/时间, 单头维度），**下标 `2` 才是时间维 `T`**。如果不把 `past_k / past_v` 沿 `dim=2` 拼接，新旧 token 的历史就会错位或丢失；如果错把扩展后的 `H_q`（查询头数）而不是压缩后的 `H_kv`（键值头数）存进 `present_kv`，GQA 省显存的设计就会彻底白费——单元测试会立即抓出数值偏差或显存冗余。
 
 ---
 
@@ -132,4 +139,4 @@ uv run python phase2/02_mini_gpt.py --arch modern --text-file data/my_corpus.txt
 - [ ] **费曼口述 2**：能给后端/Android 同事讲明白 **Prefill** 和 **Decode** 的本质区别、为什么 Decode 是 **Memory-bound（访存受限）**，以及 **GQA** 如何帮长上下文省下 KV Cache 显存。
 - [ ] **费曼口述 3**：能解释为什么现代 LLM 放弃绝对位置编码改用 **RoPE**、放弃 LayerNorm 改用 **RMSNorm**、并用 **SwiGLU** 替代普通激活层。
 - [ ] **代码实操 1**：不查资料完成 [01_attention_exercises.py](01_attention_exercises.py) 全部 4 道题（`4/4 已通过`）。
-- [ ] **代码实操 2**：在 [02_mini_gpt.py](02_mini_gpt.py) 中成功训练收敛 `classic` 与 `modern` 两种微型 GPT，并记录相同步数下的 `val_loss`、困惑度（Perplexity）与吞吐速度（`tok/s`）。
+- [ ] **代码实操 2**：在 [02_mini_gpt.py](02_mini_gpt.py) 中成功训练收敛 `classic` 与 `modern` 两种微型 GPT，并记录相同步数下的 `val_loss`（`val_` = validation 验证集，没参与背题的“模拟考卷”误差分数）、困惑度（Perplexity，平均在几个候选词之间犹豫）与吞吐速度（`tok/s`，每秒处理多少个词元/token）。
