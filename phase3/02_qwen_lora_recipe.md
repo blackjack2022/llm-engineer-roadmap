@@ -16,9 +16,10 @@
 | **方案 B（进阶主力）** | `Qwen/Qwen2.5-7B-Instruct` | **4-bit NF4 QLoRA** | ~4.6 GB | **~11.5 ～ 13.5 GB** | 指令遵循和复杂 JSON/Compose 代码生成上限更高 |
 
 > **显存安全红线（16GB 铁律）**：
-> - `per_device_train_batch_size` 保持 `1` 或 `2`，用 `gradient_accumulation_steps` 凑大等效 Batch Size（例如 `2 × 8 = 16`）；
-> - 务必开启 **Gradient Checkpointing（梯度检查点）**——用少量重算时间换取激活值显存骤降 60%+；
-> - `cutoff_len`（单条样本最大 Token 数）起步设 `1024`（JSON/组件生成任务绰绰有余），确需长上下文再试 `2048`。
+> - `per_device_train_batch_size` 保持 `1` 或 `2`，用 `gradient_accumulation_steps` 凑大等效 Batch Size（例如 `2 × 8 = 16`）：单次塞太大立刻 OOM，太小又导致每步梯度噪声剧烈，靠多次前向+反向累加梯度再统一更新即可兼得；
+> - 务必开启 **Gradient Checkpointing（梯度检查点）**：默认训练时 PyTorch 会把**每一层**前向算出的中间激活值全留在显存里等反向传播用，序列稍长就爆显存；开启后前向时丢掉它们、反向需要时临时重算，用约 20%～30% 的额外耗时换取激活值显存骤降 60%+；
+> - `cutoff_len`（单条样本最大 Token 数）起步设 `1024`：因为自注意力矩阵开销随长度 $L$ **平方级增长 $O(L^2)$**，偶尔混进几条超长样本就可能直接 OOM（JSON/组件生成任务 `1024` 绰绰有余），确需长上下文再试 `2048`；
+> - **为什么选 `BF16` / `4-bit NF4`？**：普通 `FP16` 指数范围窄（最大约 65504）容易溢出变 `NaN`，**`BF16` 保留 `FP32` 同等指数范围**更防崩；`7B` 基座即使 `BF16` 也要 ~14GB，所以用 **`4-bit NF4`（按正态分布非均匀分桶）+ 双重量化（连缩放常数也压成 8-bit）** 压到 ~4.6GB，才腾得出训练活动空间。
 
 ---
 
@@ -103,14 +104,14 @@ do_train: true
 finetuning_type: lora
 lora_rank: 16
 lora_alpha: 32
-lora_dropout: 0.05
-lora_target: all                  # 覆盖 Attention + MLP 全部 Linear 层，效果明显优于仅 q_proj/v_proj
+lora_dropout: 0.05                # 训练时随机屏蔽 5% 旁路输入，防止小数据集死记硬背（过拟合）
+lora_target: all                  # 覆盖 Attention + MLP 全部线性层（只挂 q_proj/v_proj 省不了多少显存，但表达力差一截）
 
 ### 数据集与对话模板
 dataset: compose_sft_train
 template: qwen                    # 自动应用 Qwen ChatML 格式 (<|im_start|>...)
 cutoff_len: 1024
-mask_history: false               # 保留单轮/多轮中 Assistant 的 Loss，Prompt 自动置 -100
+mask_history: false               # 是否屏蔽多轮对话里的“历史”Assistant 回复；false 表示全部 Assistant 轮次都算分（User/System 仍自动置 -100）
 overwrite_cache: true
 preprocessing_num_workers: 4
 
@@ -126,10 +127,10 @@ per_device_train_batch_size: 2
 gradient_accumulation_steps: 8    # 等效全局 Batch Size = 2 * 8 = 16
 learning_rate: 1.0e-4             # LoRA 黄金起步学习率（比全量微调大 1 个数量级）
 num_train_epochs: 3.0
-lr_scheduler_type: cosine         # 余弦退火：后期平滑降到接近 0
-warmup_ratio: 0.05                # 前 5% 步数线性预热，防止冷启动冲飞
-bf16: true                        # RTX 5060 Ti 原生支持 BF16，比 FP16 更防溢出
-gradient_checkpointing: true      # 必开！大幅压缩激活值显存
+lr_scheduler_type: cosine         # 余弦退火：后期平滑降到接近 0，避免在谷底来回震荡
+warmup_ratio: 0.05                # 前 5% 步数线性预热，防止冷启动大梯度把旁路一脚踹飞
+bf16: true                        # 保留 FP32 同等指数范围，比 FP16 更防溢出变 NaN
+gradient_checkpointing: true      # 必开！丢弃中间激活值、反向时重算，大幅压显存
 ```
 
 启动训练：
@@ -144,8 +145,8 @@ llamafactory-cli train ~/llm_workspace/configs/qwen2.5_3b_lora_sft.yaml
 ```yaml
 ### 模型与 4-bit QLoRA 量化
 model_name_or_path: Qwen/Qwen2.5-7B-Instruct
-quantization_bit: 4               # 启用 bitsandbytes 4-bit NF4 量化
-quantization_method: bitsandbytes
+quantization_bit: 4               # 启用 4-bit NF4 量化（正态分桶 + 双重量化，7B 权重从 ~14GB 压到 ~4.6GB）
+quantization_method: bitsandbytes # 负责 4-bit 压缩存储与前向按需反量化的底层 CUDA 库
 stage: sft
 do_train: true
 finetuning_type: lora
@@ -186,8 +187,10 @@ llamafactory-cli train ~/llm_workspace/configs/qwen2.5_7b_qlora_sft.yaml
 
 ### 4.3 核心超参直觉速查
 1. **`learning_rate: 1.0e-4`**：LoRA 只训练不到 1% 的旁路权重，太小（如 `1e-5`）收敛过慢，太大（如 `1e-3`）容易训崩。
-2. **`warmup_ratio: 0.05` + `cosine`**：前 5% 步数把 `lr` 从 `0` 线性拉到 `1e-4`，随后按余弦曲线缓缓降到 `0`，Loss 曲线会呈现教科书般的平滑下降。
+2. **`warmup_ratio: 0.05` + `cosine`**：没有预热，刚起步时梯度噪声大，满额学习率容易把参数踹飞；没有退火，后期接近谷底时学习率太大，Loss 会来回震荡沉不下去。组合起来就是“前 5% 线性爬坡到 `1e-4`，随后沿余弦曲线平滑降到 `0`”。
 3. **`gradient_accumulation_steps`（梯度累积）**：16GB 显存一次只能塞进 `batch_size=2`，但每步只看 2 条样本梯度噪声太大。设 `gradient_accumulation_steps=8` 后，框架会连续做 8 次前向+反向把梯度累加起来，再统一调用一次 `optimizer.step()`，在**几乎不增加显存**的前提下等价于 `batch_size=16`。
+4. **`lora_target: all`（覆盖 Attention + MLP 全部线性层）**：Attention 决定“看上下文里的哪些词”，MLP 负责“加工特征与记忆格式/知识”；实测只挂 `q_proj`/`v_proj` 几乎省不了多少显存，却会明显削弱 JSON Schema 等复杂指令的遵循能力。
+5. **`lora_dropout: 0.05`**：微调数据集往往只有几千条，模型容易死记硬背；训练时随机把旁路 5% 的激活置零，逼模型学泛化规律。
 
 ### 4.4 附：Unsloth 极简 Python 脚本对照（可选路线）
 
@@ -231,7 +234,7 @@ template: qwen
 finetuning_type: lora
 
 export_dir: ~/llm_workspace/exports/qwen2.5-3b-compose-merged
-export_size: 4
+export_size: 4                    # 按每片 4GB 切分权重文件，避免单文件过大撑爆加载时的内存/IO 峰值
 export_device: cpu                # 合并时走 CPU 内存，稳妥不抢显存
 export_legacy_format: false
 ```
@@ -263,7 +266,10 @@ vllm serve ~/llm_workspace/exports/qwen2.5-3b-compose-merged \
   --port 8000
 ```
 
-> **如果部署的是 7B-BF16 模型**：7B BF16 权重占 ~14.2GB，在 16GB 显卡上留给 KV Cache 的空间很紧；建议将 `--max-model-len` 调小到 `2048`，或导出为 AWQ/GPTQ 4-bit 后再交给 vLLM 部署。
+> **这两个参数为什么这么填？**
+> - **`--gpu-memory-utilization 0.85`**：vLLM 启动时会按这个比例**一次性圈定显存池**给 PagedAttention KV Cache 用。填太低（如 `0.5`）白白浪费显存、并发上不去；填太高（如 `0.99`）不给 CUDA 上下文和瞬时峰值留余量，一跑并发就 OOM。
+> - **`--max-model-len 4096`**：限制单个请求“输入 + 输出”的最大总长度，防止某一个超长请求直接把 KV Cache 池撑爆。
+> - **如果部署的是 7B-BF16 模型**：7B BF16 权重占 ~14.2GB，在 16GB 显卡上留给 KV Cache 的空间很紧；建议将 `--max-model-len` 调小到 `2048`，或导出为 **AWQ/GPTQ（面向推理加速的 4-bit 离线量化格式，区别于训练时用的 NF4）** 后再交给 vLLM 部署。
 
 ### 6.2 Python 并发压测 + JSON 合法率自动评测脚本
 
@@ -295,7 +301,7 @@ def call_once(prompt: str) -> tuple[bool, int, float]:
             {"role": "system", "content": "你是一个严格输出 JSON 的 Jetpack Compose 助手，不要输出多余文字。"},
             {"role": "user", "content": prompt},
         ],
-        temperature=0.0,
+        temperature=0.0,  # 评测/生成结构化 JSON 时设为 0（贪心解码，永远选概率最高的词），确保结果可复现不乱飘
         max_tokens=128,
     )
     elapsed = time.perf_counter() - t0

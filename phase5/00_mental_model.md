@@ -26,8 +26,8 @@
 在谈优化之前，先拆解衡量大模型推理快慢的两个核心指标，以及推理的两个阶段：
 
 - **Token（词元）**：大模型读写文本的最小切分单位（中文大约 1 个常用词或 1～2 个汉字算 1 个 Token，英文约 0.75 个单词算 1 个 Token）。
-- **Prefill（预填充阶段）**：用户一次性输入 500 字 Prompt，模型并行计算这 500 个 Token 的注意力并缓存它们的键值（KV Cache）。这个阶段是 **计算密集型（Compute-bound）**，就像一口气批量渲染 500 个 View 的初始布局。
-- **TTFT（Time To First Token，首字延迟）**：从用户点下“发送”到屏幕上蹦出**第 1 个字**的等待时间（单位：秒或毫秒）。它主要由 **Prefill 耗时** 决定。
+- **Prefill（预填充阶段）**：用户一次性输入 500 字 Prompt，模型并行计算这 500 个 Token 的注意力，并把它们算好的中间特征（**KV Cache，键值缓存**——没有它，每吐一个新字都得把前面几百个字重算一遍）存起来。这个阶段是 **计算密集型（Compute-bound）**，就像一口气批量渲染 500 个 View 的初始布局。
+- **TTFT（Time To First Token，首字延迟）**：用户发完消息后最先感知到“卡不卡顿”的指标，就是从点下“发送”到屏幕上蹦出**第 1 个字**的等待时间（单位：秒或毫秒）。它和后面“吐字快不快”是两码事，主要由 **Prefill 耗时** 决定。
 - **Decode（解码阶段）**：生成第 1 个字之后，模型必须“生成一个字、再把它喂回去生成下一个字”，串行逐字吐出。
 - **Tokens/s（解码速度 / 吞吐）**：Decode 阶段每秒能吐出多少个 Token（人类阅读速度大约 5～10 Tokens/s，端侧流畅体验通常要求 ≥ 12～15 Tokens/s）。
 
@@ -60,6 +60,8 @@ $$\text{Decode 理论上限 (Tokens/s)} \approx \frac{\text{手机内存有效�
 4. **Android 工程类比**：
    - 就像资深架构师（Teacher）带新人（Student）：只把最终 commit 扔给新人看（硬标签）学得慢；如果架构师把 Code Review 思路、为什么选方案 A 而不选方案 B 的权衡都讲出来（软知识 / 推理过程），新人成长速度会快得多。
 
+> 先补 1 个前置词：**`logits`（原始打分向量）**。模型最后一层直接输出的是一串未归一化的实数分数（可正可负，例如 `[-1.2, 4.5, 2.8, -0.3]`）；必须再经过 **`Softmax`** 才能压成总和为 `1` 的概率分布。
+
 ### 工业界最常用的两种蒸馏路线
 
 | 维度 | 黑盒蒸馏（Black-box Distillation / CoT 蒸馏） | 白盒蒸馏（White-box Distillation / Logits 蒸馏） |
@@ -68,7 +70,7 @@ $$\text{Decode 理论上限 (Tokens/s)} \approx \frac{\text{手机内存有效�
 | **教的是什么？** | 教师针对垂直场景生成的 **思维链（CoT，Chain-of-Thought）推理过程 + 高质量答案** | 教师输出词表上的 **软标签概率分布（Soft Targets）** |
 | **端侧实战定位** | **最常用、性价比最高**（Phase 5 第 1 周首选） | 适合你有教师开源权重、且学生与教师同词表时的深度压榨 |
 
-### 白盒蒸馏的 2 个关键数学直觉（配合 `demo --section 4` 与 `练习 4`）
+### 白盒蒸馏的 3 个关键数学与 API 直觉（配合 `demo --section 4` 与 `练习 4`）
 1. **温度 $T$（Temperature）与“暗知识（Dark Knowledge）”**：
    - 原始硬标签（Hard Target）是一个非黑即白的独热向量，比如 `[0, 1, 0, 0]`（只告诉你“答案是猫”）。
    - 而教师模型经过 Softmax 除以温度 $T > 1$ 后输出的**软标签（Soft Target）**可能是 `[0.05, 0.70, 0.22, 0.03]`——它额外泄露了“虽然正确答案是猫，但它长得有几分像狐狸（0.22），但绝对不是卡车（0.03）”。这种类间相似关系就叫 **暗知识**。
@@ -79,6 +81,10 @@ $$\text{Decode 理论上限 (Tokens/s)} \approx \frac{\text{手机内存有效�
      $$\mathcal{L}_{\text{KD}} = \alpha \cdot T^2 \cdot \mathrm{KL}\!\left(\text{Softmax}\!\left(\frac{z_S}{T}\right) \,\middle\|\, \text{Softmax}\!\left(\frac{z_T}{T}\right)\right) + (1 - \alpha) \cdot \mathrm{CE}(z_S, y)$$
      其中 $z_S$ 是学生 logits，$z_T$ 是教师 logits，$y$ 是真实硬标签，$\alpha \in [0, 1]$ 控制向教师学习与向真值学习的权重。
    - **为什么要乘 $T^2$？** 把 logits 除以 $T$ 后，根据链式求导法则，软标签分支传回给学生 logits 的梯度幅值会缩小为原来的 $\frac{1}{T^2}$。乘回 $T^2$，就能保证无论你调 $T=2$ 还是 $T=5$，软标签和硬标签两部分的梯度量级始终保持平衡！
+3. **PyTorch 避坑：为什么 `F.kl_div` 的学生参数用 `log_softmax`，教师用 `softmax`，还要加 `reduction="batchmean"`？**
+   - **痛点**：KL 公式里需要算 $\log(\text{学生概率})$。如果傻乎乎先 `softmax` 得到极小概率（如 `1e-38`），再套一层 `log(...)`，浮点精度会瞬间下溢变成 `-inf` 或 `NaN`。
+   - **解法**：PyTorch 的 `F.kl_div(input, target, reduction="batchmean")` 约定**第一个参数（学生）直接传 `F.log_softmax`（内部用 log-sum-exp 合并计算，数值更稳不溢出）**，**第二个参数（教师）传普通概率 `F.softmax`**；如果把两个顺序写反或都传 `softmax`，算出来的根本不是 KL 散度！
+   - **为什么用 `reduction="batchmean"`？** 默认的 `"mean"` 会把总损失除以 `batch_size × num_classes`（把类别数也平均掉了，梯度随词表变大而被无端缩小）；`"batchmean"` 只除以 `batch_size`，才是数学上真正的“每个样本的 KL 散度均值”。
 
 ---
 
@@ -105,9 +111,12 @@ $$\text{Decode 理论上限 (Tokens/s)} \approx \frac{\text{手机内存有效�
 ### 4.2 对称量化 vs 非对称量化（小学数字手算）
 
 #### ① 对称量化（Symmetric Quantization）
-强制把浮点数 `0.0` 精确映射到整数 `0`，正负范围对称（例如 INT8 使用 `[-127, 127]`，INT4 使用 `[-7, 7]`）：
-- 尺子刻度（**Scale，缩放系数**）：$s = \frac{\max(|w|)}{q_{\max}}$（对 INT8，$q_{\max} = 127$；对 INT4，$q_{\max} = 7$）
+强制把浮点数 `0.0` 精确映射到整数 `0`，正负范围对称（例如 INT8 使用 `[-127, 127]` 而非 `[-128, 127]`，INT4 使用 `[-7, 7]` 而非 `[-8, 7]`——放弃最左端多出的 1 个负数格，换取正负完全对称、计算最简）：
+- 尺子刻度（**Scale，缩放系数**）：$s = \max\!\left(\frac{\max(|w|)}{q_{\max}}, 10^{-8}\right)$（对 INT8，$q_{\max} = 127$；对 INT4，$q_{\max} = 7$）。
+  - *为什么要下限 `1e-8`？* 如果某一行权重全为 `0`，`scale = 0` 会让下一步 `w / scale` 除以 0，整行瞬间变成 `NaN`（非数字）污染全网。
 - **量化**：$q = \text{clip}\!\left(\text{round}\!\left(\frac{w}{s}\right), -q_{\max}, q_{\max}\right)$
+  - *为什么需要 `round`？* `w / s` 得到的是带小数点的实数（如 `3.7`），整数存储格只收整数，只能四舍五入就近取格（最大舍入误差不超过半格，即 `0.5 * s`）。
+  - *都已经按最大值算了 `s`，为什么还要 `clamp/clip`？* 防止浮点运算误差（如算出 `127.00001`）四舍五入越界溢出 `int8` 范围。
 - **反量化**：$\hat{w} = q \times s$
 
 **手算例子（INT4，$q_{\max} = 7$）**：假设一行 4 个权重 `w = [-0.70, -0.21, 0.35, 0.70]`
@@ -128,11 +137,13 @@ $$\text{Decode 理论上限 (Tokens/s)} \approx \frac{\text{手机内存有效�
   - 整行共用一把尺子时，为了装下 `50.0`，尺子刻度被迫拉大到 `s = 50.0 / 7 ≈ 7.14`！
   - 这时，原本精细的正常权重 `0.35` 除以 `7.14` 得到 `0.049`，四舍五入变成 **`0`**；`-0.42` 除以 `7.14` 得到 `-0.059`，也变成 **`0`**！
   - **结论：1 颗老鼠屎（离群值），彻底毁掉整行权重精度！**（在 `demo --section 1` 中你将亲眼看到这场惨案）
+- **怎么量化“到底歪了多少”？——MSE（Mean Squared Error，均方误差）**：
+  - *痛点*：光看“平均绝对误差”时，1 个严重偏差的权重很容易被几百个小误差平均稀释；而**先把每个误差平方再求平均**（`((w - w_hat) ** 2).mean()`），就能放大抓出“大离谱错误”。`MSE = 0` 表示完美无损，越大表示失真越惨。
 
 - **破局之道：Group-wise 分组量化（分组装隔间）**
   - 不再让一整行（比如 4096 个数）共用 1 把尺子，而是**每 `group_size` 个数（常见 `32`、`64` 或 `128`）切成一个小组，每组各自配一把独立的 `scale`**！
   - 这样一来，那颗 `50.0` 的离群值只能影响自己所在的 32 个数的小隔间，其余 4064 个正常权重依然用精细的小刻度尺，精度瞬间满血复活！
-  - **额外代价算一笔账**：每 32 个 INT4 权重（共 `32 × 4 bit = 16 字节`）多存 1 个 FP16 的 `scale`（`2 字节`），平均每个权重的真实位宽 = `4 + 16 / 32 = 4.5 bit/weight`——仅增加 12.5% 体积，就换来数量级的精度拯救！
+  - **额外代价算一笔账（FP16 元数据开销）**：每 32 个 INT4 权重（共 `32 × 4 bit = 16 字节`）必须多存 1 把尺子（FP16 的 `scale`，`2 字节`），这种“描述数据怎么还原”的额外数字就是**元数据开销**。平均每个权重的真实位宽 = `4 + 16 / 32 = 4.5 bit/weight`——仅增加 12.5% 体积，就换来数量级的精度拯救！
 
 ### 4.4 端侧与推理常见量化方案速查
 
@@ -140,7 +151,7 @@ $$\text{Decode 理论上限 (Tokens/s)} \approx \frac{\text{手机内存有效�
 | :--- | :--- | :--- |
 | **GGUF** (`llama.cpp` 标准格式) | **`Q8_0`**（每 32 个数一组 INT8 + 1 个 FP16 scale，几乎无损，约 8.5 bit/w）<br>**`Q4_0`**（每 32 个数一组对称 INT4，最快但精度略损，约 4.5 bit/w）<br>**`Q4_K_M`**（**端侧甜点档位**：K-Quant 超块量化，每 256 个数分 8 个子块并双层压缩 scale，且自动给 Attention/输出层等敏感权重保留 Q6_K 高精度，约 4.8 bit/w） | **Android 手机 CPU / Vulkan 离线部署首选** |
 | **AWQ** (Activation-aware Weight Quantization) | 发现只有约 1% 的“显著权重通道”对精度极其敏感（对应激活值很大）；量化前先把这 1% 通道乘大一个系数保护起来，从而在 INT4 下保住精度 | GPU 推理（vLLM / TensorRT-LLM / MLC-LLM） |
-| **GPTQ** | 逐列量化权重，每量化一列产生误差后，利用二阶海森矩阵（Hessian）把误差补偿到后面尚未量化的列上 | GPU 推理、离线高精度 INT4 压缩 |
+| **GPTQ** | 逐列量化权重，每量化一列产生误差后，利用二阶导数信息（海森矩阵 Hessian，刻画“改哪个权重对最终输出影响更大”）把误差补偿到后面尚未量化的列上 | GPU 推理、离线高精度 INT4 压缩 |
 
 ---
 
@@ -157,12 +168,13 @@ $$\text{Decode 理论上限 (Tokens/s)} \approx \frac{\text{手机内存有效�
   - **Android 视角下的两大红利**：
     1. **毫秒级冷启动**：建立映射只需几毫秒；
     2. **LMK 友好**：`mmap` 映射的只读文件页属于 **Clean Page（干净页）**，系统内存吃紧时内核可以直接丢弃它（下次再从闪存读回）而**无需强杀你的 App 进程**！
-- **认识两个核心内存指标**（后续用 `adb shell dumpsys meminfo` 监控）：
-  - **Native Heap**：C/C++ 通过 `malloc` / `new` 申请的原生堆内存（KV Cache、计算临时缓冲区都在这里，**绝不能泄漏**）。
-  - **PSS（Proportional Set Size，按比例分摊物理内存）**：进程独占物理内存 + 与其他进程共享内存的按比例分摊值，是 Android 评估 App 真实内存开销的黄金指标。
+- **为什么不能只看一个内存指标？（`Native Heap` vs `PSS`）**（后续用 `adb shell dumpsys meminfo` 监控）：
+  - **痛点**：Android Studio 默认只盯 Java Heap 根本看不到 C++ 和 `mmap` 内存；而只看总内存又分不清“是不可回收的真泄漏，还是系统随时能丢的 `mmap` 缓存”。
+  - **Native Heap**：C/C++ 通过 `malloc` / `new` 申请的原生堆内存（KV Cache、计算临时缓冲区都在这里，**系统不能替你回收，绝不能泄漏**）。
+  - **PSS（Proportional Set Size，按比例分摊物理内存）**：进程独占物理内存 + 与其他进程共享内存（如 `.so`、`mmap` 页缓存）的按比例分摊值，是 Android 评估 App 真实内存开销的黄金指标。两者对照一看便知 `mmap` 是否生效。
 
 ### 5.2 JNI + `arm64-v8a` + Kotlin `callbackFlow` 流式架构
-- **`arm64-v8a`**：现代 Android 手机的 64 位 ARM 架构 ABI。编译 `llama.cpp` 时必须开启 ARMv8.2 扩展指令集 **`dotprod`（整数点积指令）** 和 **`i8mm`（INT8 矩阵乘指令）**，能让 INT4/INT8 矩阵乘速度提升 2～4 倍。
+- **`arm64-v8a`**：现代 Android 手机的 64 位 ARM 架构 ABI。编译 `llama.cpp` 时如果不显式加 **`-march=armv8.2-a+dotprod+i8mm`**，编译器为了兼容老旧 CPU 会退回慢速通用指令，导致几十次标量指令才算完一次点积；开启 **`dotprod`（整数点积扩展指令）** 和 **`i8mm`（INT8 矩阵乘扩展指令）** 后，一条 CPU 指令就能并行嚼完多个 INT8 乘加，解码速度通常提升 **2～4 倍**。
 - **JNI（Java Native Interface）桥接**：Kotlin 层不适合直接做高频浮点/整数矩阵运算，因此用 C++ 封装 `llama.cpp` 编译成 `.so` 动态库，通过 JNI 暴露 `loadModel` / `generateStream` / `releaseModel` 三个核心接口。
 - **为什么用 Kotlin `callbackFlow`？**
   - 模型是逐字（Token by Token）吐字的，C++ 侧每解码出 1 个 Token 就回调一次 Kotlin lambda；用 `callbackFlow` 可以自然地把 C++ 回调转换成冷流 `Flow<String>`，无缝对接 Jetpack Compose / ViewModel，且协程取消（用户点“停止生成”或退出页面）时能通过 `awaitClose` 通知 C++ 层的 `std::atomic<bool>` 标志位立刻中止推理！

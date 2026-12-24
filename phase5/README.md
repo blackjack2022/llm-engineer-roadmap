@@ -27,11 +27,11 @@ uv run python phase1/check_env.py
 
 ### Step 1：建立端侧大模型的第一性原理直觉
 先不碰 C++ 编译，精读 [00_mental_model.md](00_mental_model.md)，按顺序打通 5 块积木：
-1. 手机跑大模型的三大物理死穴（RAM/LMK、内存带宽、温控降频）
+1. 手机跑大模型的三大物理死穴（RAM/LMK 低内存杀手、内存带宽、温控降频）
 2. 端侧核心物理公式：`Tokens/s ≈ 手机内存带宽 / 模型权重字节数`
 3. 知识蒸馏（黑盒 CoT 蒸馏 vs 白盒软标签 KL 蒸馏）
 4. 量化的本质、离群值灾难与分组量化（`GGUF Q4_K_M` / `AWQ` / `GPTQ`）
-5. Android 端侧推理工程（`mmap` vs `read()`、JNI + `callbackFlow`、大小核绑核、KV Cache 权衡）
+5. Android 端侧推理工程（`mmap` 零拷贝内存映射 vs `read()`、JNI + `callbackFlow`、大小核绑核、KV Cache 权衡）
 
 ### Step 2：运行 4 大核心原理演示（零大模型下载，纯 CPU 秒跑）
 每读完 `00_mental_model.md` 的一个模块，就跑一次对应的 `--section` 亲眼看数值变化：
@@ -51,7 +51,7 @@ uv run python phase5/00_quantization_and_perf_demo.py
 1. `symmetric_quantize_int8` & `dequantize_int8`（每行对称量化到 `[-127, 127]`）
 2. `groupwise_fake_quantize_int4`（分组 INT4 模拟量化，抵御离群值）
 3. `estimate_mobile_llm_budget`（端侧权重体积与理论解码速度上限估算）
-4. `distillation_loss`（带 $T^2$ 缩放因子的软标签 KL + 硬标签交叉熵联合损失）
+4. `distillation_loss`（带 $T^2$ 缩放因子的软标签 KL + 硬标签交叉熵联合损失；$T^2$ 用于抵消 `logits / T` 导致的软标签梯度缩小）
 
 ```bash
 uv run python phase5/01_quantization_exercises.py
@@ -61,13 +61,13 @@ uv run python phase5/01_quantization_exercises.py
 按照 [02_android_llamacpp_guide.md](02_android_llamacpp_guide.md) 的 **阶段 A**：
 - 选定 1.5B～3B 端侧基座（如 `Qwen2.5-1.5B-Instruct` 或 `Llama-3.2-1B-Instruct`），用大模型教师生成的垂直场景推理数据完成微调；
 - 将模型转换为 GGUF 格式，并量化为 `Q8_0`、`Q4_K_M`、`Q4_0`（以及对比用的 `Q2_K`）；
-- 在同一份验证集上记录 **文件体积 vs 困惑度（PPL）/ 任务准确率** 对比表。
+- 在同一份验证集上记录 **文件体积 vs 困惑度（PPL，衡量模型猜下一词有多拿不准，越低越好）/ 任务准确率** 对比表。
 
 ### Step 5：Android 真机部署与性能 Profiling（Android Studio + 真机 ADB）
 按照 [02_android_llamacpp_guide.md](02_android_llamacpp_guide.md) 的 **阶段 B & 阶段 C**：
-- 用 Android NDK CMake 交叉编译 `arm64-v8a` 版 `llama.cpp`（开启 `dotprod` / `i8mm` 指令集）；
+- 用 Android NDK CMake 交叉编译 `arm64-v8a` 版 `llama.cpp`（开启 `dotprod` / `i8mm` 硬件向量指令，否则退回慢速标量指令）；
 - 编写 JNI 桥接层与 Kotlin `callbackFlow` 流式输出封装，确保退出页面时释放 Native 内存；
-- 用 `adb shell dumpsys meminfo` 和日志埋点采集 **加载耗时、TTFT、Tokens/s、峰值 PSS / Native Heap**，并完成全部 3 个真机破坏性实验。
+- 用 `adb shell dumpsys meminfo` 和日志埋点采集 **加载耗时、TTFT（首字延迟）、Tokens/s、峰值 PSS（真实物理内存总账）/ Native Heap（C++ 私有堆，两者对照看 `mmap` 是否生效）**，并完成全部 3 个真机破坏性实验。
 
 ---
 

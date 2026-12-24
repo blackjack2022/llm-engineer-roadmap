@@ -26,12 +26,19 @@ def compute_dpo_loss(
 ) -> torch.Tensor:
     """练习 1：手写数值稳定的 DPO 损失函数。
 
+    先懂为什么要这么设计（痛点 → 本质）：
+        - 为什么用对数概率 `logps` 而不是原始概率？整句几十个 token 概率(0~1)连乘会下溢变成 0.0；
+          取 log 后连乘变加法，概率比值 `p_policy / p_ref` 也变成简单的减法。
+        - 为什么算 `margin`（差值）？只看绝对分容易把好坏一起拉高；相减只逼“好回答比差回答赢更多”。
+        - 为什么用 `-F.logsigmoid(logits)` 而不是 `-torch.log(torch.sigmoid(logits))`？
+          当 `logits = -100` 时 `sigmoid` 会下溢成 0.0，接着算 `log(0.0)` 会直接炸出 `-inf/NaN`！
+
     输入（形状均为 `(B,)` 的一维张量，B 为 batch size）：
-        policy_chosen_logps:   当前策略模型对 Chosen（更优回答）的整句对数概率。
-        policy_rejected_logps: 当前策略模型对 Rejected（较差回答）的整句对数概率。
+        policy_chosen_logps:   当前策略模型对 Chosen（更优回答）的整句对数概率（通常为负数）。
+        policy_rejected_logps: 当前策略模型对 Rejected（较差回答）的整句对数概率（通常为负数）。
         ref_chosen_logps:      冻结参考模型对 Chosen 的整句对数概率。
         ref_rejected_logps:    冻结参考模型对 Rejected 的整句对数概率。
-        beta:                  KL 惩罚温度系数（默认 0.1）。
+        beta:                  KL 惩罚温度系数（刹车力度，默认 0.1）。
 
     公式提示：
         1. 计算策略与参考的对数概率差：
@@ -54,6 +61,13 @@ def compute_grpo_group_advantages(
     eps: float = 1e-6,
 ) -> torch.Tensor:
     """练习 2：手写 GRPO 组内相对优势（Group Relative Advantage）。
+
+    先懂为什么要这么设计（痛点 → 本质）：
+        - 为什么减 `mean`？单看绝对分分不清是送分题还是难题；减均值后变成“相对同组平均高/低多少”。
+        - 为什么除 `std`？消除不同题分值尺度差异，防止某道高分值题垄断整批梯度。
+        - 为什么 `keepdim=True`？保留最后一维长度为 1，才能让 `(B, G) - (B, 1)` 正确广播相减。
+        - 为什么 `unbiased=False`？用总体标准差 `÷G` 而非样本标准差 `÷(G-1)`，避免 `G=1` 时除 0 出 NaN。
+        - 为什么加 `eps`？当一整组全对或全错时 `std == 0`，不加 `eps` 会 `0/0 = NaN` 毁掉整个训练！
 
     输入：
         rewards: 形状为 `(G,)`（单题 G 个采样）或 `(B, G)`（B 道题，每题 G 个采样）的浮点张量。
@@ -79,7 +93,15 @@ def estimate_static_memory_gb(
 ) -> float:
     """练习 3：手写 BF16 混合精度 + AdamW 在 ZeRO-0/1/2/3 下的单卡静态显存公式。
 
-    记账口径（行业面试通用：1B 参数 × 1 Byte = 1.0 GB）：
+    先懂为什么要这么设计（痛点 → 本质）：
+        - 为什么按 `1B 参数 × 1 Byte = 1.0 GB` 记账？参数量 `B=10^9`（十进制），而显存工具按
+          二进制 `1 GiB = 1024^3` 统计（精确比值 `10^9 / 1024^3 ≈ 0.931 GiB`）；工程估算按 1:1
+          既好心算，又自然多留约 7% 安全余量。
+        - 为什么要有 FP32 主权重 (4B)？BF16 只有约 2~3 位有效数字，`1.0 - 0.0001` 会被四舍五入吞回 `1.0`；
+          必须维护一份高精度总账本先加减再同步回 BF16。
+        - 为什么要有 AdamW `m`/`v` (4+4=8B)？`m` 记梯度惯性方向，`v` 记波动幅度用来自动调节步长。
+
+    记账口径：
         - BF16 模型参数：         2 Bytes / param
         - BF16 梯度：             2 Bytes / param
         - 优化器状态（共 12B）：  FP32 主权重 (4B) + AdamW 一阶动量 m (4B) + 二阶动量 v (4B)
@@ -105,6 +127,12 @@ def estimate_static_memory_gb(
 
 def math_verifiable_reward(response: str, ground_truth: str) -> float:
     """练习 4：手写数学推理的可验证规则奖励（RLVR，防 Reward Hacking）。
+
+    先懂为什么要这么设计（痛点 → 本质）：
+        - 为什么正则要加 `re.DOTALL`？默认情况下 `.` 不匹配换行符，而模型的 `<think>` 思考过程
+          几乎一定会换行；不加 `re.DOTALL` 会把正常多行推导全部误判成 0 分！
+        - 为什么要求 `<think>` 非空？防止模型学会输出空壳 `<think></think>` 白嫖格式分（Reward Hacking）。
+        - 为什么只提取单一 `<answer>` 数值而非用 `in` 子串包含？防止模型枚举 `1 2 3 ... 100` 撞对答案。
 
     评分细则（总分范围 0.0 ~ 1.5）：
         1. 格式奖励（+0.5）：

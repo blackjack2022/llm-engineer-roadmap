@@ -37,14 +37,22 @@ def _banner(title: str) -> None:
 def demo_section_1_dpo(device: torch.device) -> None:
     _banner("Section 1: DPO Loss 数值直觉实测（beta 与隐式奖励如何拉扯模型）")
     print(
-        "核心公式回顾：\n"
+        "先懂为什么这么写（发明动机）：\n"
+        "  - 为什么用对数概率 logp（负数）？整句几十个 token 概率(0~1)连乘会下溢变成 0.0；\n"
+        "    取 log 后连乘变加法，且概率≤1所以总和是负数（如 -20.0），比值 π_new/π_ref 也变成简单减法。\n"
+        "  - 为什么叫“隐式奖励”？没有独立裁判，就看新模型相比旧自己(Ref)概率涨了多少——涨得多=得了高奖。\n"
+        "  - 为什么算 margin（差值）？只看绝对分容易把好坏一起拉高，相减才能逼好回答跑赢差回答。\n"
+        "  - 为什么用 -F.logsigmoid(margin) 而不是 -log(sigmoid(margin))？\n"
+        "    当 margin=-100 时 sigmoid 下溢成 0.0，log(0) 会炸出 -Inf/NaN；F.logsigmoid 合并化简永远安全。\n"
+        "\n核心公式：\n"
         "  隐式奖励 r_chosen   = beta * (logp_policy(chosen)   - logp_ref(chosen))\n"
         "  隐式奖励 r_rejected = beta * (logp_policy(rejected) - logp_ref(rejected))\n"
         "  好坏差距 margin     = r_chosen - r_rejected\n"
         "  DPO Loss            = -log(sigmoid(margin)) = -F.logsigmoid(margin)\n"
     )
 
-    # 固定冻结的 Reference 模型对同一对 (chosen, rejected) 的整句对数概率（总和，通常为负数）
+    # 固定冻结的 Reference 模型对同一对 (chosen, rejected) 的整句对数概率
+    # （每个 token 概率在 0~1 之间，取 log 必 <= 0，整句相加自然是负数，如 -20.0）
     ref_chosen = torch.tensor(-20.0, device=device)
     ref_rejected = torch.tensor(-22.0, device=device)
 
@@ -170,6 +178,10 @@ def demo_section_2_grpo() -> None:
         rewards.append(total_r)
         details.append((label, fmt_r, acc_r, total_r))
 
+    # 组内优势标准化 (r - mean) / (std + eps) 的发明动机：
+    # 1) 为什么要减 mean_r？单看绝对分分不清是送分题还是难题；减均值后变成“比同组平均高/低多少”。
+    # 2) 为什么要除 std_r？不同题分值跨度不同（如 0~1 vs 0~100），不除 std 会让大尺度题目垄断梯度。
+    # 3) 为什么要加 eps？全组奖励全相等时 std_r == 0，不加 eps 会算出 0/0 = NaN 直接污染整批权重！
     rewards_arr = np.array(rewards, dtype=np.float64)
     mean_r = rewards_arr.mean()
     std_r = rewards_arr.std()
@@ -238,7 +250,8 @@ def _static_zero_gb(params_b: float, stage: int, num_gpus: int) -> float:
 
 def _lora_static_gb(params_b: float, trainable_ratio: float = 0.01, quant_4bit: bool = False) -> float:
     """估算 LoRA / QLoRA 单卡静态显存（按 1% 可训练参数估算）。"""
-    # 基座权重：BF16 占 2B/param；NF4 4-bit 量化约占 0.55B/param（含双重量化缩放系数开销）
+    # 基座权重：BF16 占 2B/param；NF4 4-bit 理论是 0.5B/param，但每组权重还要额外存一个
+    # 缩放系数（scale）以便计算时还原回浮点，所以实测约 0.55B/param（含双重量化开销）
     base_bytes = 0.55 if quant_4bit else 2.0
     base_gb = params_b * base_bytes
     # LoRA 可训练参数同样走 BF16 + FP32 主权重 + AdamW（16B/param）
@@ -256,9 +269,14 @@ def _fit_5060ti(mem_gb: float, safe_limit_gb: float = 14.0) -> str:
 def demo_section_3_memory_calculator() -> None:
     _banner("Section 3: 大模型训练静态显存精确计算器（含 RTX 5060 Ti 16GB 判定）")
     print(
-        "记账口径（行业面试通用 1B 参数 × 1 Byte ≈ 1 GB）：\n"
-        "  全参 BF16 + AdamW 每参数 = 参数(2B) + 梯度(2B) + FP32主权重(4B) + AdamW m/v(8B) = 16 Bytes\n"
-        "  RTX 5060 Ti 16GB 安全静态显存线 = 14.0 GB（预留至少 2GB 给 CUDA 上下文与 Activation）\n"
+        "记账口径（先懂为什么这么算）：\n"
+        "  - 单位换算：参数量 B=10^9（十进制），而显存工具按二进制 1 GiB=1024^3 计数，\n"
+        "    精确值是 10^9 / 1024^3 ≈ 0.931 GiB；工程速算按 1:1 ≈ 1 GB，顺便留出约 7% 安全余量。\n"
+        "  - 全参 BF16 + AdamW 每参数 = 16 Bytes：\n"
+        "    * 参数(2B) + 梯度(2B)：BF16 高速计算，但只有约 2~3 位有效数字；\n"
+        "    * FP32 主权重(4B)：防小步更新被吞（BF16 下 1.0 - 0.0001 会直接四舍五入抹回 1.0！）；\n"
+        "    * AdamW m/v(4+4=8B)：m 记梯度惯性方向，v 记波动幅度自适应调步长。\n"
+        "  - RTX 5060 Ti 16GB 安全静态显存线 = 14.0 GB（预留至少 2GB 给 CUDA 上下文与 Activation）\n"
     )
 
     models_b = [1.5, 3.0, 7.0, 14.0]
@@ -338,7 +356,10 @@ class _StackedNetwork(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         for layer in self.layers:
             if self.use_checkpoint:
-                # use_reentrant=False 是 PyTorch 2.x 官方推荐写法
+                # 为什么必须显式写 use_reentrant=False？
+                # 痛点：旧版 reentrant=True 强依赖“输入张量必须 requires_grad=True”，
+                # 一旦做 LoRA（冻结基座，只训小旁路）或带分支控制流，旧版容易静默丢梯度甚至报错；
+                # 新版 use_reentrant=False 改用底层张量钩子拦截，安全兼容冻结权重，是 PyTorch 2.x 推荐写法。
                 x = checkpoint(layer, x, use_reentrant=False)
             else:
                 x = layer(x)
@@ -361,8 +382,10 @@ def demo_section_4_checkpointing(device: torch.device) -> None:
     model_ckpt.load_state_dict(model_normal.state_dict())
 
     def _run_step(model: nn.Module, x_in: torch.Tensor) -> tuple[torch.Tensor, float, float]:
+        # set_to_none=True：直接把梯度指针置 None 释放显存（比逐元素填 0 更快更省内存）
         model.zero_grad(set_to_none=True)
         if device.type == "cuda":
+            # CUDA 算子是异步提交到显卡队列的，计时前必须 synchronize() 等上一轮真正算完
             torch.cuda.synchronize()
             torch.cuda.reset_peak_memory_stats(device)
             base_mem = torch.cuda.memory_allocated(device)
@@ -375,6 +398,7 @@ def demo_section_4_checkpointing(device: torch.device) -> None:
         loss.backward()
         if device.type == "cuda":
             torch.cuda.synchronize()
+            # 1024**2 是二进制 Bytes -> MiB（与 nvidia-smi 口径一致）
             peak_delta_mb = (torch.cuda.max_memory_allocated(device) - base_mem) / (1024**2)
         else:
             peak_delta_mb = -1.0

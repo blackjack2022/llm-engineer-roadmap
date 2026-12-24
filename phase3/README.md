@@ -39,7 +39,7 @@ uv run python phase3/00_sft_lora_demo.py --section 2 --cpu
 ### Step 2：数据工程清洗与结构化评测流水线实测（CPU 秒跑）
 运行后 2 个演示，体验工业级清洗过滤与 Jetpack Compose JSON 自动化评测：
 ```bash
-# Section 3：乱码/截断过滤 + 精确去重 + 3-gram Jaccard 模糊去重 + 垂类/通用 Replay 混比
+# Section 3：乱码/截断过滤 + 精确去重 + 3-gram Jaccard 模糊去重（切 3 字碎片算交集÷并集抓近似重复）+ 垂类/通用 Replay 混比
 uv run python phase3/00_sft_lora_demo.py --section 3 --cpu
 
 # Section 4：自然语言 -> Jetpack Compose JSON 评测（合法率 / 必填字段率 / Exact Match / Bad Case 归因）
@@ -51,10 +51,10 @@ uv run python phase3/00_sft_lora_demo.py
 
 ### Step 3：4 道核心手写练习验收
 打开 [01_sft_exercises.py](01_sft_exercises.py)，亲手补全 4 个核心模块，直到自动判题输出 `4/4 已通过`：
-1. `build_prompt_masked_labels`：构造仅对 Assistant 回复算 Loss 的 `labels`；
-2. `LoRALinear`：实现冻结基座、$A$ 随机 / $B$ 全零初始化、`scaling = alpha / r` 前向与幂等 `merge()`；
+1. `build_prompt_masked_labels`：构造仅对 Assistant 回复算 Loss 的 `labels`（Prompt 置 `-100`，避免浪费容量背诵用户提问）；
+2. `LoRALinear`：实现冻结基座、$A$ 随机 / $B$ 全零初始化、`scaling = alpha / r`（调 `r` 时稳住更新量级）前向与幂等 `merge()`（调用多次也不重复叠加）；
 3. `clean_and_dedup_samples`：实现长度过滤、精确去重与 3-gram Jaccard 模糊去重；
-4. `evaluate_json_predictions`：实现 JSON 合法率、必填字段率、Exact Match 与 Bad Case 归因。
+4. `evaluate_json_predictions`：实现 JSON 合法率、必填字段率、Exact Match 与漏斗式 Bad Case 归因（语法错/缺字段/值错各开各的药方）。
 
 ```bash
 uv run python phase3/01_sft_exercises.py
@@ -62,13 +62,13 @@ uv run python phase3/01_sft_exercises.py
 
 ### Step 4：真机实战——RTX 5060 Ti 16GB 微调 Qwen2.5 + vLLM 部署
 回家切到 WSL2 + RTX 5060 Ti 16GB，严格按 [02_qwen_lora_recipe.md](02_qwen_lora_recipe.md) 执行：
-1. 选定起步模型：优先 `Qwen2.5-3B-Instruct`（BF16 LoRA，显存 ~10GB），跑通后再挑战 `Qwen2.5-7B-Instruct`（4-bit QLoRA，显存 ~11GB）；
-2. 用 LLaMA-Factory 或 Unsloth 完成训练并观察 Loss / Warmup / Cosine 曲线；
-3. 执行 Merge LoRA 导出独立权重；
+1. 选定起步模型：优先 `Qwen2.5-3B-Instruct`（**BF16 LoRA**——保留 FP32 同等指数范围更防溢出，显存 ~10GB），跑通后再挑战 `Qwen2.5-7B-Instruct`（**4-bit QLoRA**——把冻结基座压进 4-bit 正态分桶，显存 ~11GB）；
+2. 用 LLaMA-Factory 或 Unsloth 完成训练并观察 Loss / **Warmup**（冷启动慢热防踹飞）/ **Cosine**（后期平滑降速防谷底震荡）曲线；
+3. 执行 Merge LoRA 导出独立权重（实现推理零额外延迟）；
 4. 用 vLLM 拉起本地 OpenAI 兼容 API 服务，并跑通自动化评测与并发压测脚本。
 
 ### Step 5：消融实验与简历项目 1 沉淀
-围绕你的业务选题（推荐：**自然语言 → Jetpack Compose UI / JSON Schema 生成**，天然结合你的 Android 背景且极易做确定性语法校验），至少跑完 2 组对照实验（例如 Base 模型 vs 纯垂类微调 vs 垂类+15% 通用 Replay 微调），输出对比表格与 Bad Case 归因报告。
+围绕你的业务选题（推荐：**自然语言 → Jetpack Compose UI / JSON Schema 生成**，天然结合你的 Android 背景且极易做确定性语法校验），至少跑完 2 组**消融实验**（控制变量法，每次只改一个因素：例如 Base 模型 vs 纯垂类微调 vs 垂类+15% 通用 Replay 微调），输出对比表格与 Bad Case 归因报告。
 
 ---
 

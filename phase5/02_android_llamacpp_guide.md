@@ -9,7 +9,7 @@
 ## 阶段 A：小模型蒸馏微调 → GGUF 转换与多位宽量化（家里 5060 Ti）
 
 ### A.1 端侧基座选型与黑盒蒸馏微调要点
-在 8GB～12GB 主流手机上，建议优先选 **1.5B～3B** 且自带 **GQA（Grouped-Query Attention，分组查询注意力，大幅省 KV Cache）** 的开源指令模型，例如：
+在 8GB～12GB 主流手机上，建议优先选 **1.5B～3B** 且自带 **GQA（Grouped-Query Attention，分组查询注意力）** 的开源指令模型——*痛点*：传统多头注意力给每个查询头都单独存一份 KV Cache，内存很快爆表；*本质*：GQA 让多个查询头共享同一组 KV 头，直接把 KV Cache 内存砍成几分之一。例如：
 - `Qwen/Qwen2.5-1.5B-Instruct`（中文极强，Q4_K_M 仅约 `1.0 GB`）
 - `Qwen/Qwen2.5-3B-Instruct`（综合能力更强，Q4_K_M 约 `1.9 GB`）
 - `meta-llama/Llama-3.2-1B-Instruct` / `3B-Instruct`
@@ -17,7 +17,7 @@
 **黑盒蒸馏工作流（复用 Phase 3 的 LoRA 微调管线）**：
 1. **定义垂直离线任务**：例如“中文自然语言 → 严格结构化日程 JSON 提取”（含时间解析、冲突提醒、待办拆解）。
 2. **教师生成蒸馏数据**：用云端大模型（Teacher）对 1,000～3,000 条真实场景指令生成 **“简短思维链（CoT）+ 严格 JSON 输出”**，再用脚本做格式校验与去重。
-3. **微调并合并权重（Merge LoRA）**：在家里 RTX 5060 Ti 上用 LoRA 微调 1.5B/3B 学生模型，训练完成后务必将 LoRA 适配器合并回完整 Hugging Face 权重目录（如 `./merged-qwen2.5-1.5b-schedule/`），因为 GGUF 转换脚本读取的是合并后的完整权重。
+3. **微调并合并权重（Merge LoRA）**：在家里 RTX 5060 Ti 上用 LoRA 微调 1.5B/3B 学生模型，训练完成后务必将 LoRA 适配器合并回完整 Hugging Face 权重目录（如 `./merged-qwen2.5-1.5b-schedule/`）——因为 LoRA 只存了一小块增量矩阵，而 `llama.cpp` 的 GGUF 转换脚本只认合并后的完整权重。
 
 ### A.2 编译 `llama.cpp` 工具链并导出 FP16 GGUF
 在 WSL2 终端执行（不要放在本 Git 仓库内提交，建议放在 `~/workspace/llama.cpp`）：
@@ -55,7 +55,8 @@ cd ~/workspace/llama.cpp
 ```
 
 ### A.4 离线精度与体积对比（困惑度 PPL + 业务 JSON 准确率）
-- **什么是 PPL（Perplexity，困惑度）？** 衡量语言模型对测试文本有多“困惑”的指标，数值越低越好；量化如果造成严重掉点，PPL 会明显飙升。
+- **为什么用 PPL（Perplexity，困惑度）而不只看人肉聊天？** 人肉抽测几句话太主观，容易漏掉暗伤；PPL（数学上是 `e^交叉熵损失`）可以理解成**“模型猜下一个词时，平均在几个等价候选词之间拿不准”**——数值越低越好（`PPL = 1` 表示百发百中）；如果量化毁掉了权重精度，PPL 会肉眼可见地飙升。
+- **`-ngl 99`**：即 `--n-gpu-layers 99`，把模型的全部层都卸载到家里 RTX 5060 Ti 上跑（没有它，默认全走 CPU 会慢几十倍）。
 
 ```bash
 # 用同一份验证文本跑困惑度对比
@@ -86,7 +87,8 @@ done
 ### B.1 为什么必须针对 `arm64-v8a` 开启 `dotprod` 与 `i8mm`？
 - **NDK（Native Development Kit）**：Android 官方用于编译 C/C++ 原生动态库（`.so`）的工具链。
 - **`arm64-v8a`**：现代 Android 手机的 64 位 ARM 架构指令集。
-- **`dotprod`（点积扩展）与 `i8mm`（INT8 矩阵乘扩展）**：ARMv8.2+ CPU 内置的专用 SIMD 向量指令，能一条指令并行算完多个 INT8 乘加；开启后 `llama.cpp` 在手机 CPU 上的解码速度通常能提升 **2～4 倍**。
+- **痛点：不加 `-march=armv8.2-a+dotprod+i8mm` 会怎样？** 编译器默认为了兼容 10 年前的老旧 ARMv8.0 手机，只能生成慢速通用标量指令，几十个周期才算完一次整数点积，相当于开着超跑挂一档；
+- **本质：`dotprod`（点积扩展）与 `i8mm`（INT8 矩阵乘扩展）** 是 ARMv8.2+ CPU 内置的专用 SIMD 向量指令，能一条指令并行算完多个 INT8 乘加；开启后 `llama.cpp` 在手机 CPU 上的解码速度通常能提升 **2～4 倍**。
 
 #### `app/build.gradle.kts` 关键配置
 ```kotlin
@@ -99,10 +101,13 @@ android {
         externalNativeBuild {
             cmake {
                 arguments += listOf(
+                    // 多个 .so 共享同一份 C++ 运行库，避免静态链接多份 STL 导致内存/异常类型冲突
                     "-DANDROID_STL=c++_shared",
-                    "-DGGML_OPENMP=OFF",          // Android 端用 llama.cpp 自带线程池更可控
+                    // OpenMP 在 Android 异构大小核上容易抢占自旋拖慢屏障，关闭后用 llama.cpp 自带线程池更可控
+                    "-DGGML_OPENMP=OFF",
                     "-DLLAMA_BUILD_COMMON=ON"
                 )
+                // -O3 开启最高速编译优化；后两项解锁手机 CPU 的 INT8 点积/矩阵乘硬件加速
                 cppFlags += listOf("-O3", "-march=armv8.2-a+dotprod+i8mm")
             }
         }
@@ -139,7 +144,7 @@ target_link_libraries(llm_jni PRIVATE llama common log android)
 **Android JNI 防坑三大铁律**：
 1. **必须用指针句柄（`jlong`）管理 Native 实例**，并在 `nativeReleaseModel` 中严格按反向顺序释放 `sampler -> context -> model`，杜绝 Native Heap 泄漏。
 2. **开启 `model_params.use_mmap = true`**，让权重走内核页缓存（LMK 友好且冷启动快）。
-3. **循环回调 Kotlin 时必须立刻 `env->DeleteLocalRef(jtoken)`**：Android ART 的 JNI 局部引用表上限通常仅 512～8192 条，生成长文本时不及时释放局部 `jstring` 会直接触发 `JNI ERROR: local reference table overflow` 崩溃！
+3. **循环回调 Kotlin 时必须立刻 `env->DeleteLocalRef(jtoken)`**：正常单次 JNI 调用在函数返回时会自动清空局部引用；但生成长文本时是一个不退出的 `for` 循环，每吐 1 个字就 `NewStringUTF` 创建一条局部引用却一直没机会返回。Android ART 的局部引用表上限通常仅 512～8192 条，不及时手动销毁会直接触发 `JNI ERROR: local reference table overflow` 崩溃！
 
 ```cpp
 #include <jni.h>
@@ -231,7 +236,9 @@ Java_com_example_ondevicellm_LlamaEngine_nativeGenerateStream(
         return;
     }
 
-    // 3. 构造采样器（Greedy / Top-p）并进入 Decode 逐字吐出循环
+    // 3. 构造采样器并进入 Decode 逐字吐出循环
+    // 痛点：永远选最大概率词（Greedy）容易陷入复读；全词表随机抓又会胡言乱语。
+    // 本质：top_p(0.9) 只在累计概率前 90% 的候选池里挑词，temp(0.7) 微调分布平缓度，兼顾自然与靠谱。
     llama_sampler* sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
     llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.9f, 1));
     llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.7f));
@@ -239,6 +246,7 @@ Java_com_example_ondevicellm_LlamaEngine_nativeGenerateStream(
 
     for (int step = 0; step < max_tokens && !h->cancel_flag.load(); ++step) {
         llama_token next_tok = llama_sampler_sample(sampler, h->ctx, -1);
+        // eog = End of Generation（结束符），模型说“我答完了”，必须立刻停下否则会继续胡编
         if (llama_vocab_is_eog(vocab, next_tok)) break;
 
         char piece[256];
@@ -365,11 +373,13 @@ adb push ~/workspace/models/student-1.5b-q4_k_m.gguf /sdcard/Android/data/${PKG}
 ### C.2 核心指标采集：ADB 内存监控脚本 + Kotlin 耗时埋点
 
 1. **Kotlin 侧精确打点**（记录 `loadMs`、`ttftMs`、`decodeTokensPerSec`）：
+   - *为什么用 `SystemClock.elapsedRealtime()` 而不用 `System.currentTimeMillis()`？* 后者是系统墙上时间，遇到 NTP 校时或切时区会跳变甚至倒流；前者是单调递增时钟，测真实耗时绝不出错。
    - `loadStart = SystemClock.elapsedRealtime()` → `loadModel()` 返回后算 `loadMs`；
-   - `genStart = SystemClock.elapsedRealtime()` → 收到 **第 1 个 Token** 时记录 `firstTokenTime`，算出 `TTFT = firstTokenTime - genStart`；
-   - 后续每收到 1 个 Token 计数 `tokenCount++`，结束时算出 `Decode Tokens/s = (tokenCount - 1) / ((endTime - firstTokenTime) / 1000.0)`。
+   - `genStart = SystemClock.elapsedRealtime()` → 收到 **第 1 个 Token** 时记录 `firstTokenTime`，算出 **`TTFT（首字延迟）= firstTokenTime - genStart`**（专门衡量 Prefill 阶段让用户干等多久）；
+   - 后续每收到 1 个 Token 计数 `tokenCount++`，结束时算出 **`Decode Tokens/s = (tokenCount - 1) / ((endTime - firstTokenTime) / 1000.0)`**（为什么要减 1？因为第 1 个 Token 的等待耗时已经算在 `TTFT` 里了，真正属于逐字 Decode 阶段的只有剩下的 `tokenCount - 1` 个间隔！）。
 
 2. **ADB 定时采集真机 `PSS` 与 `Native Heap` 脚本**（保存为 `monitor_mem.sh`，推理期间在电脑终端跑）：
+   - *为什么必须同时盯这两列？* **`Native Heap`** 是 C/C++ 自己 `malloc` 的私有堆（KV Cache、计算缓冲都在这，系统不能回收，爆了就是泄漏）；**`PSS`** 是进程真实物理内存总账（含独占内存 + 按比例分摊的共享内存/mmap 页缓存）。把两者摆在一起看，才能判断大模型到底有没有走通 `mmap`！
 ```bash
 #!/usr/bin/env bash
 PKG="${1:-com.example.ondevicellm}"

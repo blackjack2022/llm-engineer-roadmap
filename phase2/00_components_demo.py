@@ -50,6 +50,7 @@ class MiniByteBPE:
 
     def __init__(self) -> None:
         self.merges: dict[tuple[int, int], int] = {}
+        # 为什么从 0..255 单字节起步而不是按汉字/单词？因为任何 UTF-8 文本都能拆成字节，永远不会撞上 <UNK> 未知词死穴
         self.vocab: dict[int, bytes] = {i: bytes([i]) for i in range(256)}
 
     @staticmethod
@@ -99,7 +100,8 @@ class MiniByteBPE:
         ids = list(text.encode("utf-8"))
         while len(ids) >= 2:
             stats = self._get_pair_stats(ids)
-            # 按训练时的合并先后顺序（new_id 越小优先级越高）选择可合并的对
+            # 为什么按训练时 new_id 最小的顺序合并，而不是当前句子里频次最高？
+            # 为了严格复现训练期的合并层级（例如先合成 "es" 才能再合成 "est"），否则编解码结果会漂移
             pair = min(stats.keys(), key=lambda p: self.merges.get(p, float("inf")))
             if pair not in self.merges:
                 break
@@ -108,6 +110,7 @@ class MiniByteBPE:
 
     def decode(self, ids: list[int]) -> str:
         raw_bytes = b"".join(self.vocab[idx] for idx in ids)
+        # errors="replace"：防止生成被截断时把一个 3 字节汉字劈成两半导致 UnicodeDecodeError 崩溃
         return raw_bytes.decode("utf-8", errors="replace")
 
 
@@ -173,12 +176,21 @@ def demo_section_2_attention(device: torch.device) -> None:
     k = torch.randn(1, T, d_k, device=device)
     v = torch.randn(1, T, d_k, device=device)
 
+    # 为什么要 k.transpose(-2, -1)（把最后两维互换）？
+    # q 和 k 形状都是 (1, T, d_k)，直接 q @ k 维度对不上会报错；
+    # 转置后变成 (1, d_k, T)，相乘才得到 (1, T, T) 的“每个词对所有词”的打分表
     raw_scores = q @ k.transpose(-2, -1)  # (1, T, T)
+    # 为什么要除以 sqrt(d_k)？d_k 越大点积方差越大，不缩放会把 Softmax 推入 0/1 饱和区导致梯度断流
     scaled_scores = raw_scores / math.sqrt(d_k)
 
-    # 构造上三角因果掩码：j > i 为 True（未来位置）
+    # 为什么要 triu(..., diagonal=1)？
+    # triu 取出右上三角，diagonal=1 表示“严格在对角线之上（j > i，即未来词）”。
+    # 如果错写成 diagonal=0，主对角线也被挡住，每个词连自己都看不见了！
     causal_mask = torch.triu(torch.ones(T, T, dtype=torch.bool, device=device), diagonal=1)
+    # 为什么填 float("-inf") 而不是 0？因为 Softmax 里 e^0 = 1（仍会分走权重），只有 e^(-inf) = 0 才能彻底屏蔽未来
     masked_scores = scaled_scores.masked_fill(causal_mask, float("-inf"))
+    # 为什么要 dim=-1（最后一维 j）？每一行代表“当前词对所有历史词的关注分配”，必须按行归一化让行和=1；
+    # 如果错写成 dim=-2，会变成按列归一化，当前词的权重和不再等于 1
     attn_weights = F.softmax(masked_scores, dim=-1)
     out = attn_weights @ v
 
@@ -206,6 +218,7 @@ def demo_section_2_attention(device: torch.device) -> None:
     p_unscaled = F.softmax(scores_unscaled[0, 0], dim=-1)
     p_scaled = F.softmax(scores_scaled[0, 0], dim=-1)
 
+    # .var() 计算方差（衡量分数离散程度/波动有多猛）：理论上未缩放方差 ≈ d_k
     print(
         f"  未缩放 scores 方差: {scores_unscaled.var().item():7.2f} (理论 ≈ {big_dk}) | "
         f"Softmax 分布: {p_unscaled.cpu().numpy()}"
@@ -227,26 +240,41 @@ def precompute_rope_cache(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """预计算 RoPE 的 cos / sin 查找表，输出形状均为 (seq_len, head_dim // 2)。"""
     assert head_dim % 2 == 0, "head_dim 必须为偶数才能两两配对旋转"
+    # 为什么用 base=10000 做等比减速？低维转得快（秒针，分辨相邻 1~2 词），高维转得慢（时针，分辨长距离）；
+    # 若所有维度转速相同，要么近距难区分，要么远距转一整圈“撞角度”
     inv_freq = 1.0 / (base ** (torch.arange(0, head_dim, 2, device=device, dtype=torch.float32) / head_dim))
     positions = torch.arange(seq_len, device=device, dtype=torch.float32)
+    # torch.outer（外积）：把位置 [0..T-1] 与各维转速两两相乘，得到 (位置, 维度对) 旋转角度表
     angles = torch.outer(positions, inv_freq)  # (seq_len, head_dim // 2)
+    # 为什么用 cos 和 sin？二维平面旋转矩阵正是由 cos/sin 构成，能确保旋转前后向量长度严格不变
     return torch.cos(angles), torch.sin(angles)
 
 
 def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
     """对形状为 (B, H, T, D) 的 Q/K 张量按相邻两两配对做二维旋转。"""
+    # 0::2 / 1::2 步长切片：把相邻偶/奇维度配成二维平面坐标 (x_even, x_odd)
     x_even = x[..., 0::2]  # (B, H, T, D/2)
     x_odd = x[..., 1::2]   # (B, H, T, D/2)
+    # 为什么要 unsqueeze(0).unsqueeze(0)？cos/sin 原形状是 (T, D/2)，
+    # 补两个长度为 1 的维度后变成 (1, 1, T, D/2)，才能自动广播套用到所有批次 B 和所有头 H
     cos_b = cos.unsqueeze(0).unsqueeze(0)  # (1, 1, T, D/2)
     sin_b = sin.unsqueeze(0).unsqueeze(0)  # (1, 1, T, D/2)
     out_even = x_even * cos_b - x_odd * sin_b
     out_odd = x_even * sin_b + x_odd * cos_b
+    # 为什么用 stack(..., dim=-1).flatten(-2) 而不是直接 cat？
+    # 直接 cat 会把所有偶数维放前半段、奇数维放后半段，打乱原来的相邻配对顺序；
+    # stack + flatten 才能交错还原成 [e0, o0, e1, o1, ...]
     return torch.stack([out_even, out_odd], dim=-1).flatten(-2)
 
 
 def manual_rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     """手写 RMSNorm：不减均值，直接除以均方根 RMS 再乘可学习缩放 weight。"""
+    # - 为什么 dim=-1？只在“单个词自己的特征维 D”内求均方，避免跨词平均把未来词信息漏进来
+    # - 为什么 keepdim=True？不保留这 1 维会从 (B, T, D) 缩成 (B, T)，后续 x * rms_inv 广播会报错
+    # - 为什么 + eps（极小保底常数）？防止全零向量导致 1/sqrt(0) = Inf/NaN
+    # - 为什么 torch.rsqrt？一步算 1/sqrt(...)，比 1/torch.sqrt 更快且数值更稳
     rms_inv = torch.rsqrt(x.pow(2).mean(dim=-1, keepdim=True) + eps)
+    # 乘可学习 weight（gamma）：把幅度拉回 1 之后，允许网络再按通道重要性微调“音量”
     return x * rms_inv * weight
 
 
@@ -299,10 +327,13 @@ def demo_section_3_modern_blocks(device: torch.device) -> None:
     # --- 3) SwiGLU 门控演示 ---
     print("3) 【SwiGLU 门控前馈网络演示】")
     hidden_dim = 16
+    # 为什么 modern LLM 普遍设 bias=False？前置 RMSNorm 已稳定了数值偏移，去掉偏置项能省参数和访存
     w_gate = nn.Linear(d_model, hidden_dim, bias=False, device=device)
     w_up = nn.Linear(d_model, hidden_dim, bias=False, device=device)
     w_down = nn.Linear(hidden_dim, d_model, bias=False, device=device)
 
+    # 为什么需要 F.silu 非线性激活？没有非线性，叠多少层 Linear 都会退化成 1 个矩阵；
+    # SiLU(z) = z * sigmoid(z) 比 ReLU 平滑，小负数不会一刀砍成 0 导致神经元失活
     gate_signal = F.silu(w_gate(x))  # 阀门支路：SiLU(W_gate @ x)
     up_signal = w_up(x)              # 特征支路：W_up @ x
     gated_hidden = gate_signal * up_signal
@@ -339,6 +370,9 @@ class DemoGQAAttention(nn.Module):
         self.wo = nn.Linear(d_model, d_model, bias=False)
 
         cos, sin = precompute_rope_cache(max_seq_len, self.head_dim)
+        # 为什么用 register_buffer(..., persistent=False)？
+        # 普通属性不会跟着 model.to(device) 自动上 GPU；nn.Parameter 又会浪费优化器更新固定公式。
+        # persistent=False 表示保存权重文件时不把可重新算出的 cos/sin 表也存进去占磁盘
         self.register_buffer("rope_cos", cos, persistent=False)
         self.register_buffer("rope_sin", sin, persistent=False)
 
@@ -349,6 +383,8 @@ class DemoGQAAttention(nn.Module):
         start_pos: int = 0,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
         bsz, t_q, _ = x.shape
+        # 为什么要 .transpose(1, 2) 把头数 H 挪到 T 前面？
+        # 因为 PyTorch 的 @ 只乘最后两维；挪完后每个头才能各自独立并行算 (T_q, D) @ (D, T_k)
         q = self.wq(x).view(bsz, t_q, self.n_heads, self.head_dim).transpose(1, 2)
         k = self.wk(x).view(bsz, t_q, self.n_kv_heads, self.head_dim).transpose(1, 2)
         v = self.wv(x).view(bsz, t_q, self.n_kv_heads, self.head_dim).transpose(1, 2)
@@ -359,25 +395,34 @@ class DemoGQAAttention(nn.Module):
         q = apply_rope(q, cos, sin)
         k = apply_rope(k, cos, sin)
 
-        # 追加到历史 KV Cache（注意：缓存的是压缩后的 n_kv_heads，不是扩展后的 n_heads）
+        # 追加到历史 KV Cache（注意：缓存的是压缩后的 n_kv_heads，不是扩展后的 n_heads！）
         if past_kv is not None:
             past_k, past_v = past_kv
+            # 为什么必须是 dim=2？当前形状是 (B, H_kv, T, D)，下标 2 才是时间/序列维 T；
+            # 拼在别的维度会把 batch、头数或特征维直接拼坏
             k = torch.cat([past_k, k], dim=2)
             v = torch.cat([past_v, v], dim=2)
         present_kv = (k, v)
 
-        # GQA 扩展：把 n_kv_heads 复制对齐到 n_heads 参与点积
+        # 为什么要 repeat_interleave(..., dim=1)？
+        # q 有 n_heads 个头，k/v 只有 n_kv_heads 个头，不对齐的话 q @ k^T 无法相乘；
+        # 沿头维 dim=1 逐个复制（如 [K0, K1] -> [K0, K0, K1, K1]），让同一组的 Q 共享同一份 KV
         k_exp = k.repeat_interleave(self.n_rep, dim=1)
         v_exp = v.repeat_interleave(self.n_rep, dim=1)
 
         t_k = k_exp.shape[2]
         scores = (q @ k_exp.transpose(-2, -1)) / math.sqrt(self.head_dim)
         if t_q > 1:
-            # diagonal = t_k - t_q + 1 同时兼容普通全量前向 (t_q==t_k) 和 chunked prefill
+            # 为什么 diagonal = t_k - t_q + 1？
+            # 例：已有 3 个历史 + 新来 2 个词（t_q=2, t_k=5），新词位于列 3 和列 4 -> diagonal = 4：
+            # 第 0 行新词只遮住列 4（看不到下一个新词），第 1 行新词看得到全部 0..4！
+            # 全量前向时 t_q == t_k，它自然退化回 diagonal = 1
             mask = torch.triu(torch.ones(t_q, t_k, dtype=torch.bool, device=x.device), diagonal=t_k - t_q + 1)
             scores = scores.masked_fill(mask, float("-inf"))
 
         weights = F.softmax(scores, dim=-1)
+        # 为什么必须 .contiguous() 才能 .view(...)？
+        # transpose 只是改了索引步长（视图），底层内存还是旧顺序；不重排成连续内存，.view() 会直接报 RuntimeError
         out = (weights @ v_exp).transpose(1, 2).contiguous().view(bsz, t_q, -1)
         return self.wo(out), present_kv
 
@@ -407,8 +452,10 @@ def demo_section_4_gqa_kv_cache(device: torch.device) -> None:
     # 模拟整条序列的输入隐藏表示 (B=1, total_len, d_model)
     seq_x = torch.randn(1, total_len, d_model, device=device)
 
+    # 为什么推理时要包 with torch.no_grad()？不需要反向传播求导，关掉计算图记录能省大量显存和耗时
     with torch.no_grad():
         # 方式 A：无 KV Cache（每生成 1 步，把历史所有 token 重新算一遍）
+        # 为什么计时前要 torch.cuda.synchronize()？GPU 任务是异步派发的，不同步的话只测到了 Python 发指令的耗时
         if device.type == "cuda":
             torch.cuda.synchronize()
         t0 = time.perf_counter()
@@ -503,8 +550,12 @@ def demo_section_5_next_token_loss(device: torch.device) -> None:
 
     model = OneLayerMiniGPT(vocab_size=vocab_size).to(device)
     logits = model(input_ids)  # (B=1, T=7, V=10)
+    # 为什么要把 3D logits 拉平为 2D (B*T, V)，把 targets 拉平为 1D (B*T)？
+    # 因为 F.cross_entropy 要求输入形状是 (样本总数, 类别数)，直接传 (B, T, V) 会报错或错位！
+    # 同时不要自己先套 softmax：F.cross_entropy 内部融合了 log_softmax，能防 log(0) 溢出成 NaN
     loss = F.cross_entropy(logits.reshape(-1, vocab_size), targets.reshape(-1))
     ppl = math.exp(loss.item())
+    # 为什么盲猜基线是 ln(vocab_size)？因为随机瞎猜时正确答案概率 = 1/V，交叉熵 -ln(1/V) = ln(V)
     random_baseline_loss = math.log(vocab_size)
 
     print("\n【前向传播与随机初始化基线检验】")

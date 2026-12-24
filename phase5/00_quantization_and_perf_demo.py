@@ -35,14 +35,24 @@ def symmetric_quantize_per_row(
     w: torch.Tensor, bits: int
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """按行对称量化到 [-(2^(bits-1)-1), 2^(bits-1)-1]。"""
-    qmax = (1 << (bits - 1)) - 1  # INT8 -> 127, INT4 -> 7
+    # 痛点：8-bit 补码范围是 [-128, 127]，直接用 -128 会导致正负不对称、0 点歪斜。
+    # 本质：舍弃最左端 1 个负数格，取对称上限 qmax（INT8->127, INT4->7），让 0 精确对应 0.0。
+    qmax = (1 << (bits - 1)) - 1
+    # 痛点：整张矩阵共用一把尺子，大数值行会压扁小数值行；若丢掉维度则无法按行相除。
+    # 本质：abs() 只看最大幅值，amax(dim=-1) 按每行各自量出尺子跨度，keepdim=True 保留 (rows, 1) 形状以便广播除法。
     max_abs = w.abs().amax(dim=-1, keepdim=True)
+    # 痛点：若某一行全为 0，max_abs=0 会导致后续 w / scale 除零变 NaN 污染全网。
+    # 本质：用 clamp(min=1e-8) 给尺子刻度托个极小正数底，宁可输出全 0 也绝不炸出 NaN。
     scale = torch.clamp(max_abs / qmax, min=1e-8)
+    # 痛点：w/scale 是小数，整数格存不下；且浮点误差可能算出 127.00001 导致转 int8 溢出回绕。
+    # 本质：round() 就近吸附到整数刻度（误差 ≤ 0.5*scale），再 clamp(-qmax, qmax) 死守不越界。
     q = torch.round(w / scale).clamp(-qmax, qmax).to(torch.int8)
     return q, scale
 
 
 def symmetric_dequantize(q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    # 痛点：q 是 int8 整数，不能直接参与浮点矩阵乘或精度对比。
+    # 本质：先转回浮点再乘回“尺子刻度”scale，还原到近似原始权重区间。
     return q.to(scale.dtype) * scale
 
 
@@ -53,9 +63,11 @@ def groupwise_quantize_dequantize_int4(
     rows, cols = w.shape
     if cols % group_size != 0:
         raise ValueError(f"列数 {cols} 必须能被 group_size={group_size} 整除")
+    # 痛点：整行共用 1 把尺子时，1 个离群值（如 50.0）会把整行几百个正常权重全碾成 0。
+    # 本质：通过 view 把每行切成多个长度为 group_size 的小隔间，每个小组各自配一把独立 scale，把离群值关在笼子里。
     num_groups = cols // group_size
     w_grouped = w.view(rows, num_groups, group_size)
-    qmax = 7
+    qmax = 7  # 对称 INT4 范围 [-7, 7]
     scale = torch.clamp(w_grouped.abs().amax(dim=-1, keepdim=True) / qmax, min=1e-8)
     q = torch.round(w_grouped / scale).clamp(-qmax, qmax)
     w_hat = (q * scale).view(rows, cols)
@@ -86,6 +98,8 @@ def run_section_1(device: torch.device) -> None:
         print(f"\n  -> 对称 INT{bits} (scale={scale.item():.5f}):")
         print(f"     量化整数 q    : {q[0].cpu().tolist()}")
         print(f"     反量化 w_hat  : {np.round(w_hat[0].cpu().numpy(), 4).tolist()}")
+        # 为什么用 MSE（均方误差）而不只看平均绝对误差？
+        # 痛点：普通平均会把少量“离谱大错”稀释掉；本质：先平方再平均，专门放大重罚大偏差（0=无损）。
         print(
             f"     最大绝对误差  : {err.max().item():.5f} | 均方误差 MSE: {(err ** 2).mean().item():.6f}"
         )
@@ -137,6 +151,9 @@ def run_section_2(device: torch.device) -> None:
     num_params = rows * cols
     fp32_bytes = num_params * 4  # FP32 = 4 字节/参数
 
+    # 为什么下面 3 种量化除了权重本身，还要额外算 "+ xxx * 2" 的 FP16 元数据开销？
+    # 痛点：只存压缩后的整数，反量化时根本不知道“每格代表多少”；
+    # 本质：每把尺子 scale 本身也必须用 FP16（2 字节）落盘保存，组切得越细，尺子占的“元数据税”越高。
     # 1. 整行 INT8：每参数 1 字节 + 每行 1 个 FP16 scale (2 字节)
     q8, s8 = symmetric_quantize_per_row(w, bits=8)
     w_int8 = symmetric_dequantize(q8, s8)
@@ -153,7 +170,9 @@ def run_section_2(device: torch.device) -> None:
     )
     int4_grp_bytes = num_params // 2 + total_groups * 2
 
-    # 只看正常权重区域的误差，更能直观反映“正常信息是否被离群值毁掉”
+    # 为什么要额外构造 normal_mask 单独算“正常区 MSE”？
+    # 痛点：全局 MSE 会被那 1 个离群值自身的误差主导，掩盖“另外 255 个正常权重是不是已经全军覆没”；
+    # 本质：挖掉离群值本身后再算误差，才能看清“城门失火有没有殃及池鱼”。
     normal_mask = torch.ones_like(w, dtype=torch.bool)
     normal_mask[torch.arange(rows, device=device), outlier_cols] = False
 
@@ -203,8 +222,11 @@ class ModelArchSpec:
 
 
 def estimate_kv_cache_gb(spec: ModelArchSpec, n_ctx: int, kv_bytes: int = 2) -> float:
-    """估算 FP16 KV Cache 占用的内存（GB，按十进制 1e9 字节与带宽 GB/s 保持一致）。
-    公式：2 (K和V) * n_layers * n_kv_heads * head_dim * n_ctx * kv_bytes
+    """估算 KV Cache 占用的内存（GB，按十进制 1e9 字节与带宽 GB/s 保持一致）。
+
+    痛点：Decode 每生成 1 个新字，注意力都要回头看前面所有历史字；不缓存就得每步重算全句，越往后越慢。
+    本质：把历史每个 Token 在每一层的 Key 和 Value 向量存下来，内存开销随上下文长度 n_ctx 严格线性暴涨。
+    公式：2 (K 和 V 两份) * n_layers (层数) * n_kv_heads (共享的 KV 头数) * head_dim (单头维度) * n_ctx * kv_bytes (FP16=2字节)
     """
     total_bytes = 2 * spec.n_layers * spec.n_kv_heads * spec.head_dim * n_ctx * kv_bytes
     return total_bytes / 1e9
@@ -378,6 +400,8 @@ def run_section_4(device: torch.device) -> None:
     t_val_loss, t_val_acc = evaluate_model(teacher, x_val, y_val)
 
     # 2. 构造两个完全相同初始化的极小学生模型（hidden=12）
+    # 为什么用 deepcopy 而不是再 new 一个？
+    # 保证两个学生从一模一样的随机起跑线出发，控制变量，才能公平证明收益来自蒸馏而不是运气。
     student_hard = SimpleMLP(in_dim=16, hidden_dim=12, num_classes=4).to(device)
     student_kd = copy.deepcopy(student_hard)
 
@@ -393,6 +417,7 @@ def run_section_4(device: torch.device) -> None:
     # 2B. 知识蒸馏训练：软标签 KL (带 T^2 缩放) + 硬标签 CE
     temperature = 3.0
     alpha = 0.7
+    # 为什么包在 torch.no_grad() 里？Teacher 是已经考完试的“监考老师”，不需要也不应该建计算图或被更新。
     with torch.no_grad():
         teacher_logits_on_student = teacher(x_student)
 
@@ -401,8 +426,13 @@ def run_section_4(device: torch.device) -> None:
         student_kd.train()
         opt_kd.zero_grad()
         s_logits = student_kd(x_student)
+        # 痛点 1：直接 softmax 再取 log 极易因概率趋近 0 而下溢变 -inf / NaN；
+        # 本质：F.kl_div(input, target) 约定第 1 参数（学生）传 log_softmax（数值更稳），第 2 参数（教师）传 softmax。
         log_p_s = F.log_softmax(s_logits / temperature, dim=-1)
         p_t = F.softmax(teacher_logits_on_student / temperature, dim=-1)
+        # 痛点 2：KL 默认 reduction="mean" 会把类别数也平均掉导致梯度缩水；
+        # 痛点 3：logits 除以 T 会让软标签分支梯度缩小为原来的 1/T^2，压过不了硬标签；
+        # 本质：用 reduction="batchmean" 只按 batch 平均，再乘回 (T ** 2) 还原梯度量级。
         kd_loss = F.kl_div(log_p_s, p_t, reduction="batchmean") * (temperature ** 2)
         ce_loss = F.cross_entropy(s_logits, y_student)
         loss = alpha * kd_loss + (1.0 - alpha) * ce_loss
