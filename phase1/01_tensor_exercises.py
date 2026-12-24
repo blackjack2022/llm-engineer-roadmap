@@ -1,9 +1,9 @@
-"""Phase 1 任务 1：张量维度与核心算子手写练习。
+"""Step 5：张量维度与核心算子手写练习。
 
-前置建议：
-    如果你对 PyTorch 张量 API、广播规则、`torch.triu`、`masked_fill` 或 `keepdim=True`
-    还不够熟悉，建议先阅读 `phase1/00_pytorch_basics.md`（尤其是模块 1～3），并运行配套演示：
-        uv run python phase1/00_pytorch_basics_demo.py
+前置建议（严格按顺序，不跳步）：
+    1. 概念总骨架：`phase1/00_mental_model.md`
+    2. PyTorch API 基础：`phase1/00_pytorch_basics.md`（模块 1～3）+ `uv run python phase1/00_pytorch_basics_demo.py`
+    3. 6 道微操热身：`uv run python phase1/01a_micro_drills.py`（建议先 6/6 通关）
 
 直接运行本文件即可校验你的实现：
     uv run python phase1/01_tensor_exercises.py

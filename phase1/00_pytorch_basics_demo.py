@@ -1,16 +1,14 @@
-"""Phase 1 前置基础演示：配套 `00_pytorch_basics.md` 的 5 个核心模块。
+"""Step 3 配套演示：1:1 对应 `00_pytorch_basics.md` 的 5 个核心模块。
 
 零外部下载，在 GitHub Codespaces (CPU) 和家里 WSL2 RTX 5060 Ti (CUDA) 均可直接运行：
-    # 全量运行 5 个模块
-    uv run python phase1/00_pytorch_basics_demo.py
-
-    # 仅运行指定模块（1 ~ 5）
-    uv run python phase1/00_pytorch_basics_demo.py --section 3
+    uv run python phase1/00_pytorch_basics_demo.py --section 1   # 每次只跑 1 个模块
+    uv run python phase1/00_pytorch_basics_demo.py               # 全量运行 5 个模块
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 from typing import Callable
 
 import torch
@@ -24,7 +22,7 @@ def print_banner(title: str) -> None:
 
 
 def show(name: str, t: torch.Tensor) -> None:
-    """统一打印张量的元信息（shape / dtype / device）与紧凑数值。"""
+    """统一打印张量的元信息（shape / ndim / dtype / device）与紧凑数值。"""
     print(
         f"[{name}] shape={tuple(t.shape)}, ndim={t.ndim}, "
         f"dtype={t.dtype}, device={t.device}"
@@ -40,18 +38,16 @@ def demo_section_1(device: torch.device) -> None:
     print_banner("模块 1：Tensor 创建、dtype (float32/long/bool)、元信息与 .to(device)")
     torch.manual_seed(42)
 
-    # 1) 常见创建方式与三大高频 dtype
     x_float = torch.tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=torch.float32)
     token_ids = torch.full((2, 4), fill_value=0, dtype=torch.long)
     token_ids[0, :3] = torch.tensor([5, 12, 8], dtype=torch.long)
     token_ids[1, :2] = torch.tensor([3, 9], dtype=torch.long)
     valid_mask = token_ids != 0  # 自动生成 torch.bool 掩码
 
-    show("x_float (float32 特征)", x_float)
-    show("token_ids (long 离散索引，模拟动态 Padding)", token_ids)
-    show("valid_mask (bool 掩码)", valid_mask)
+    show("x_float (float32 特征小数)", x_float)
+    show("token_ids (long 整数编号，0 表示补位)", token_ids)
+    show("valid_mask (bool 开关掩码)", valid_mask)
 
-    # 2) 随机张量与 .size() / .item()
     rand_3d = torch.randn(2, 3, 4)
     print(
         f"rand_3d 元信息: shape={tuple(rand_3d.shape)}, "
@@ -60,54 +56,48 @@ def demo_section_1(device: torch.device) -> None:
     scalar = torch.tensor(3.14159)
     print(f"标量 Tensor -> Python float: scalar.item() = {scalar.item():.5f}\n")
 
-    # 3) 设备迁移：Tensor.to(device) 返回新张量，不是原地修改
+    # 设备迁移：Tensor.to(device) 返回新张量，不是原地修改
     x_on_device = x_float.to(device)
     same_zeros = torch.zeros_like(x_on_device)
-    print(f"x_float.device (未接收返回值仍留在原设备) = {x_float.device}")
-    print(f"x_on_device.device (接收返回值后)         = {x_on_device.device}")
+    print(f"x_float.device (原变量)              = {x_float.device}")
+    print(f"x_on_device.device (接收返回值后)    = {x_on_device.device}")
     show("torch.zeros_like(x_on_device) (自动继承 shape/dtype/device)", same_zeros)
 
 
 # ---------------------------------------------------------------------------
-# 模块 2：形状变换与广播（Broadcasting）
+# 模块 2：内存步长 stride、形状变换与广播（Broadcasting）
 # ---------------------------------------------------------------------------
 def demo_section_2(device: torch.device) -> None:
-    print_banner("模块 2：形状变换 (reshape/view/unsqueeze/squeeze/transpose) 与广播")
+    print_banner("模块 2：stride 步长、reshape/view/unsqueeze/transpose 与广播")
     torch.manual_seed(42)
 
-    # 1) reshape vs view
-    flat = torch.arange(12, device=device)
-    mat_3x4 = flat.reshape(3, 4)
-    mat_2x6 = flat.view(2, -1)  # -1 自动推导为 6
-    show("flat", flat)
-    show("flat.reshape(3, 4)", mat_3x4)
-    show("flat.view(2, -1) -> (2, 6)", mat_2x6)
+    # 1) 亲眼看 stride（步长）如何实现零拷贝转置
+    mat = torch.arange(6, device=device).reshape(2, 3)
+    mat_t = mat.transpose(0, 1)
+    print(f"原始 mat (2, 3)  stride={mat.stride()}, is_contiguous={mat.is_contiguous()}")
+    print(f"转置 mat_t (3,2) stride={mat_t.stride()}, is_contiguous={mat_t.is_contiguous()}\n")
 
-    # 2) transpose 与内存连续性（view 踩坑演示）
+    # 2) reshape vs view 踩坑演示
     t = torch.arange(24, device=device).reshape(2, 3, 4)
     t_transposed = t.transpose(1, 2)  # (2, 3, 4) -> (2, 4, 3)
-    show("t.transpose(1, 2) -> (2, 4, 3)", t_transposed)
-    print(f"t_transposed.is_contiguous() = {t_transposed.is_contiguous()}")
     try:
         _ = t_transposed.view(2, 12)
     except RuntimeError as exc:
-        print(f"[预期报错演示] transpose 后直接 view(2, 12) 失败: {exc}")
-    t_reshaped = t_transposed.reshape(2, 12)
-    show("改用 t_transposed.reshape(2, 12) 成功", t_reshaped)
+        print(f"[预期报错演示] transpose 后内存不连续，直接 view(2, 12) 失败: {exc}")
+    show("改用 t_transposed.reshape(2, 12) 自动安全变形", t_transposed.reshape(2, 12))
 
-    # 3) unsqueeze / squeeze + 广播（对应 02_sentiment_classifier.py）
+    # 3) unsqueeze / squeeze + 广播
     emb = torch.ones(2, 3, 4, device=device)  # (B=2, T=3, D=4)
     attention_mask = torch.tensor(
         [[1.0, 1.0, 0.0], [1.0, 1.0, 1.0]], dtype=torch.float32, device=device
     )  # (B=2, T=3)
     mask_3d = attention_mask.unsqueeze(-1)  # (B=2, T=3, 1)
     masked_emb = emb * mask_3d  # 广播: (2, 3, 4) * (2, 3, 1) -> (2, 3, 4)
-    show("attention_mask (2, 3)", attention_mask)
     show("attention_mask.unsqueeze(-1) -> (2, 3, 1)", mask_3d)
     show("emb * mask_3d 广播结果 (2, 3, 4)", masked_emb)
     show("mask_3d.squeeze(-1) 还原为 (2, 3)", mask_3d.squeeze(-1))
 
-    # 4) keepdim=True 在广播中的决定性作用
+    # 4) 归约运算 keepdim=True 在广播中的决定性作用
     scores = torch.tensor([[1.0, 4.0, 2.0], [10.0, 5.0, 8.0]], device=device)  # (2, 3)
     row_max_keep = scores.max(dim=-1, keepdim=True).values  # (2, 1)
     row_max_drop = scores.max(dim=-1).values  # (2,)
@@ -115,16 +105,14 @@ def demo_section_2(device: torch.device) -> None:
     try:
         _ = scores - row_max_drop
     except RuntimeError as exc:
-        print(
-            f"[预期报错演示] 漏写 keepdim=True 时 (2, 3) - (2,) 广播失败: {exc}\n"
-        )
+        print(f"[预期报错演示] 漏写 keepdim=True 时 (2, 3) - (2,) 广播失败: {exc}\n")
 
 
 # ---------------------------------------------------------------------------
-# 模块 3：矩阵乘法与张量算子（精准铺垫 01_tensor_exercises.py）
+# 模块 3：矩阵乘法、掩码与 Softmax 算子
 # ---------------------------------------------------------------------------
 def demo_section_3(device: torch.device) -> None:
-    print_banner("模块 3：矩阵乘法与张量算子 (@/bmm/triu/masked_fill/max/sum/exp)")
+    print_banner("模块 3：矩阵乘法 (@/bmm)、上三角掩码 (triu/masked_fill) 与稳定 Softmax")
     torch.manual_seed(42)
 
     # 1) 3D 批矩阵乘法：(B, M, K) @ (B, K, N) -> (B, M, N)
@@ -135,28 +123,26 @@ def demo_section_3(device: torch.device) -> None:
     show("a @ b (2, 3, 4) @ (2, 4, 2) -> (2, 3, 2)", out_matmul)
     print(f"a @ b 与 torch.bmm(a, b) 完全一致: {torch.allclose(out_matmul, out_bmm)}\n")
 
-    # 2) 上三角 Causal Mask：torch.triu + masked_fill
+    # 2) 上三角因果掩码：torch.triu + masked_fill
     scores = torch.ones(2, 4, 4, device=device)
     causal_mask = torch.triu(
         torch.ones(4, 4, dtype=torch.bool, device=scores.device),
-        diagonal=1,  # 严格上三角 (j > i)；注意 diagonal=0 会把主对角线也屏蔽！
+        diagonal=1,  # 严格上三角 (j > i)；diagonal=0 会误伤主对角线！
     )
     masked_scores = scores.masked_fill(causal_mask, float("-inf"))
-    show("causal_mask (diagonal=1, True 表示未来位置)", causal_mask)
+    show("causal_mask (diagonal=1, True 表示不能偷看的未来位置)", causal_mask)
     show("masked_scores = scores.masked_fill(causal_mask, -inf)", masked_scores)
 
-    # 3) 数值稳定 Softmax 拆解：max(dim, keepdim) + exp + sum(dim, keepdim)
+    # 3) 数值稳定 Softmax 拆解
     logits = torch.tensor(
         [[1000.0, 1001.0, 999.0], [1.0, 2.0, 3.0]],
         dtype=torch.float32,
         device=device,
     )
-    naive_exp = torch.exp(logits)
-    show("反例：直接 torch.exp(logits) 会因 1000 溢出成 inf", naive_exp)
+    show("反例：直接 torch.exp(logits) 因 1000 太大溢出成 inf", torch.exp(logits))
 
     max_result = logits.max(dim=-1, keepdim=True)
-    show("logits.max(dim=-1, keepdim=True).values (记住要取 .values!)", max_result.values)
-    show("logits.max(dim=-1, keepdim=True).indices", max_result.indices)
+    show("logits.max(dim=-1, keepdim=True).values (注意取 .values!)", max_result.values)
 
     shifted = logits - max_result.values
     exp_shifted = torch.exp(shifted)
@@ -173,52 +159,49 @@ def demo_section_3(device: torch.device) -> None:
 # 模块 4：自动求导基础（Autograd）
 # ---------------------------------------------------------------------------
 def demo_section_4(device: torch.device) -> None:
-    print_banner("模块 4：自动求导 (requires_grad/backward/.grad/梯度清零/no_grad)")
+    print_banner("模块 4：自动求导 (requires_grad / backward / .grad / 清零 / no_grad)")
     torch.manual_seed(42)
 
-    # 模拟单神经元拟合 y = w * x + b，目标值 y_true = 10.0
     w = torch.tensor(2.0, device=device, requires_grad=True)
     b = torch.tensor(1.0, device=device, requires_grad=True)
     x = torch.tensor(3.0, device=device)
     y_true = torch.tensor(10.0, device=device)
 
-    # 第 1 次前向 + 反向
-    y_pred = w * x + b  # 2*3 + 1 = 7.0
-    loss = (y_pred - y_true) ** 2  # (7 - 10)^2 = 9.0
+    # Loss = 0.5 * (y_pred - y_true)^2（乘 0.5 使导数恰好等于误差 * 传动比）
+    y_pred = w * x + b  # 7.0（比 10.0 偏小 -3.0）
+    loss = 0.5 * (y_pred - y_true) ** 2  # 4.5
     loss.backward()
     print(f"Step 1 | y_pred={y_pred.item():.2f}, loss={loss.item():.2f}")
-    print(f"Step 1 | 解析解期望: dw=-18.0, db=-6.0")
-    print(f"Step 1 | Autograd  : w.grad={w.grad.item():.2f}, b.grad={b.grad.item():.2f}\n")
+    print("Step 1 | 链式法则心算: w.grad = (-3.0)*3.0 = -9.0, b.grad = (-3.0)*1.0 = -3.0")
+    print(f"Step 1 | Autograd 实测: w.grad = {w.grad.item():.2f}, b.grad = {b.grad.item():.2f}\n")
 
-    # 踩坑演示：不清零梯度直接再次 backward() 会导致梯度累加！
-    loss_again = (w * x + b - y_true) ** 2
+    # 踩坑演示：不清零梯度再次 backward() 会累加！
+    loss_again = 0.5 * (w * x + b - y_true) ** 2
     loss_again.backward()
     print(
         f"[踩坑演示] 未清零梯度再算一次 backward(): "
-        f"w.grad={w.grad.item():.2f} (累加成了 2 倍!), b.grad={b.grad.item():.2f}\n"
+        f"w.grad={w.grad.item():.2f} (翻倍累加了!), b.grad={b.grad.item():.2f}\n"
     )
 
-    # 正确姿势：先清零 -> 前向 -> 反向 -> 在 torch.no_grad() 下更新参数
+    # 正确姿势：清零 -> 前向 -> 反向 -> torch.no_grad() 下迈一小步
     w.grad.zero_()
     b.grad.zero_()
-    loss_clean = (w * x + b - y_true) ** 2
-    loss_clean.backward()
-    lr = 0.05
+    (0.5 * (w * x + b - y_true) ** 2).backward()
+    lr = 0.1
     with torch.no_grad():
         w -= lr * w.grad
         b -= lr * b.grad
         new_pred = w * x + b
-        new_loss = (new_pred - y_true) ** 2
+        new_loss = 0.5 * (new_pred - y_true) ** 2
     print(
-        f"清零并做 1 步梯度下降 (lr={lr}) 后: "
-        f"w={w.item():.2f}, b={b.item():.2f}, "
-        f"new_pred={new_pred.item():.2f}, new_loss={new_loss.item():.2f} (从 9.00 显著下降!)"
+        f"清零并迈一步(lr={lr})后: w={w.item():.2f}, b={b.item():.2f} -> "
+        f"new_pred={new_pred.item():.2f}, new_loss={new_loss.item():.2f} (从 4.50 显著下降!)"
     )
     print(f"torch.no_grad() 内产出的张量 requires_grad={new_loss.requires_grad}\n")
 
 
 # ---------------------------------------------------------------------------
-# 模块 5：神经网络与数据加载核心 API（精准铺垫 02_sentiment_classifier.py）
+# 模块 5：神经网络积木（含 LayerNorm）、DataLoader 与 state_dict 保存加载
 # ---------------------------------------------------------------------------
 class ToyTextDataset(Dataset[tuple[list[int], int]]):
     def __init__(self, samples: list[tuple[list[int], int]]) -> None:
@@ -234,7 +217,6 @@ class ToyTextDataset(Dataset[tuple[list[int], int]]):
 def demo_collate_fn(
     batch: list[tuple[list[int], int]],
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """把变长序列动态补齐（Padding）到本 Batch 最大长度，并生成 attention_mask。"""
     pad_id = 0
     seqs, labels = zip(*batch)
     max_len = max(len(s) for s in seqs)
@@ -250,8 +232,6 @@ def demo_collate_fn(
 
 
 class MiniClassifier(nn.Module):
-    """与 02_sentiment_classifier.py 同构的迷你版分类器，便于肉眼追踪 Shape。"""
-
     def __init__(
         self,
         vocab_size: int = 20,
@@ -264,6 +244,7 @@ class MiniClassifier(nn.Module):
         super().__init__()
         self.embedding = nn.Embedding(vocab_size, embed_dim, padding_idx=pad_id)
         self.net = nn.Sequential(
+            nn.LayerNorm(embed_dim),
             nn.Dropout(dropout),
             nn.Linear(embed_dim, hidden_dim),
             nn.ReLU(),
@@ -277,12 +258,12 @@ class MiniClassifier(nn.Module):
         attention_mask: torch.Tensor,
         verbose: bool = False,
     ) -> torch.Tensor:
-        emb = self.embedding(input_ids)  # (B, T, D)
-        mask = attention_mask.unsqueeze(-1)  # (B, T, 1)
-        summed = (emb * mask).sum(dim=1)  # (B, D)
-        lengths = mask.sum(dim=1).clamp(min=1.0)  # (B, 1)
-        pooled = summed / lengths  # (B, D)
-        logits = self.net(pooled)  # (B, num_classes)
+        emb = self.embedding(input_ids)
+        mask = attention_mask.unsqueeze(-1)
+        summed = (emb * mask).sum(dim=1)
+        lengths = mask.sum(dim=1).clamp(min=1.0)
+        pooled = summed / lengths
+        logits = self.net(pooled)
         if verbose:
             print(
                 "前向 Shape 流水线:\n"
@@ -298,65 +279,72 @@ class MiniClassifier(nn.Module):
 
 
 def demo_section_5(device: torch.device) -> None:
-    print_banner("模块 5：nn.Module / Embedding / Linear / CrossEntropyLoss / DataLoader / train vs eval")
+    print_banner("模块 5：LayerNorm / nn.Module / DataLoader / train vs eval / 权重保存加载")
     torch.manual_seed(42)
 
-    # 1) Dataset + DataLoader + collate_fn 动态 Padding
-    samples = [
-        ([2, 5, 7], 1),        # 长度 3，正向
-        ([4, 9], 0),           # 长度 2，负向
-        ([2, 6, 8, 11], 1),    # 长度 4，正向
-        ([3, 10, 12], 0),      # 长度 3，负向
-    ]
-    dataset = ToyTextDataset(samples)
-    loader = DataLoader(dataset, batch_size=2, shuffle=False, collate_fn=demo_collate_fn)
+    # 1) 直观体验 nn.LayerNorm 如何把失控的大数值拉回均值 0、标准差 1
+    wild_features = torch.tensor([[1000.0, 2000.0, 3000.0, 4000.0]], device=device)
+    layer_norm = nn.LayerNorm(4).to(device)
+    normed = layer_norm(wild_features)
+    print(f"LayerNorm 前: 数值={wild_features.tolist()}, 均值={wild_features.mean().item():.1f}")
+    print(
+        f"LayerNorm 后: 数值={[round(v, 3) for v in normed[0].tolist()]}, "
+        f"均值={normed.mean().item():.4f}, 标准差={normed.std(unbiased=False).item():.4f}\n"
+    )
 
+    # 2) Dataset + DataLoader + collate_fn 动态 Padding
+    samples = [
+        ([2, 5, 7], 1),
+        ([4, 9], 0),
+        ([2, 6, 8, 11], 1),
+        ([3, 10, 12], 0),
+    ]
+    loader = DataLoader(ToyTextDataset(samples), batch_size=2, shuffle=False, collate_fn=demo_collate_fn)
     first_ids, first_mask, first_targets = next(iter(loader))
     show("Batch 0 - input_ids (动态 Padding 到 T=3)", first_ids)
-    show("Batch 0 - attention_mask (1=真词, 0=<pad>)", first_mask)
-    show("Batch 0 - targets (类别标签, long)", first_targets)
+    show("Batch 0 - attention_mask (1=真词, 0=补位)", first_mask)
 
-    # 2) 构建模型、追踪前向 Shape，并执行 3 步标准训练五步曲
+    # 3) 构建模型并跑 3 步标准训练五步曲
     model = MiniClassifier(vocab_size=20, embed_dim=6, hidden_dim=8, num_classes=2, dropout=0.5).to(device)
     criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=5e-2)
 
-    model.train()
-    first_ids_dev = first_ids.to(device)
-    first_mask_dev = first_mask.to(device)
-    first_targets_dev = first_targets.to(device)
+    ids_dev = first_ids.to(device)
+    mask_dev = first_mask.to(device)
+    targets_dev = first_targets.to(device)
 
+    model.train()
     for step in range(1, 4):
         optimizer.zero_grad()
-        logits = model(first_ids_dev, first_mask_dev, verbose=(step == 1))
-        loss = criterion(logits, first_targets_dev)
+        logits = model(ids_dev, mask_dev, verbose=(step == 1))
+        loss = criterion(logits, targets_dev)
         loss.backward()
         optimizer.step()
-        preds = logits.argmax(dim=-1)
-        print(
-            f"Train Step {step} | loss={loss.item():.4f} | "
-            f"preds={preds.tolist()} vs targets={first_targets_dev.tolist()}"
-        )
+        print(f"Train Step {step} | loss={loss.item():.4f} | preds={logits.argmax(-1).tolist()}")
     print()
 
-    # 3) 对比 model.train() 与 model.eval() + torch.no_grad() 下 Dropout 的行为差异
+    # 4) 对比 model.train() 与 model.eval() + torch.no_grad()
     model.train()
-    out_train_1 = model(first_ids_dev, first_mask_dev)
-    out_train_2 = model(first_ids_dev, first_mask_dev)
-    print(
-        f"model.train() 连续前向两次输出是否相同: "
-        f"{torch.equal(out_train_1, out_train_2)} (Dropout 随机丢弃导致不同)"
-    )
+    same_in_train = torch.equal(model(ids_dev, mask_dev), model(ids_dev, mask_dev))
+    print(f"model.train() 连续两次输出是否相同: {same_in_train} (Dropout 随机丢弃导致不同)")
 
     model.eval()
     with torch.no_grad():
-        out_eval_1 = model(first_ids_dev, first_mask_dev)
-        out_eval_2 = model(first_ids_dev, first_mask_dev)
-    show("model.eval() + torch.no_grad() 稳定输出 logits", out_eval_1)
-    print(
-        f"model.eval()  连续前向两次输出是否相同: "
-        f"{torch.equal(out_eval_1, out_eval_2)} (关闭 Dropout 后完全确定!)\n"
-    )
+        out_before_save = model(ids_dev, mask_dev)
+        same_in_eval = torch.equal(out_before_save, model(ids_dev, mask_dev))
+    print(f"model.eval()  连续两次输出是否相同: {same_in_eval} (关闭 Dropout 后完全确定!)")
+
+    # 5) state_dict 权重保存与重新加载（用内存缓冲区演示，不在磁盘留垃圾文件）
+    buf = io.BytesIO()
+    torch.save(model.state_dict(), buf)
+    buf.seek(0)
+
+    reloaded = MiniClassifier(vocab_size=20, embed_dim=6, hidden_dim=8, num_classes=2, dropout=0.5).to(device)
+    reloaded.load_state_dict(torch.load(buf, map_location=device, weights_only=True))
+    reloaded.eval()
+    with torch.no_grad():
+        out_after_load = reloaded(ids_dev, mask_dev)
+    print(f"重新加载 state_dict 后推理结果是否 100% 一致: {torch.equal(out_before_save, out_after_load)}\n")
 
 
 SECTIONS: dict[str, Callable[[torch.device], None]] = {
@@ -368,28 +356,18 @@ SECTIONS: dict[str, Callable[[torch.device], None]] = {
 }
 
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Phase 1 PyTorch 核心 API 分段演示脚本（配套 00_pytorch_basics.md）"
-    )
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Phase 1 PyTorch 核心 API 分段演示脚本")
     parser.add_argument(
         "--section",
         choices=["1", "2", "3", "4", "5", "all"],
         default="all",
-        help="选择运行的模块编号（1~5）或 all（默认运行全部 5 个模块）",
+        help="选择运行的模块编号（1~5）或 all",
     )
-    parser.add_argument(
-        "--cpu",
-        action="store_true",
-        help="强制使用 CPU 运行（默认自动检测 CUDA）",
-    )
-    return parser.parse_args()
+    parser.add_argument("--cpu", action="store_true", help="强制使用 CPU 运行")
+    args = parser.parse_args()
 
-
-def main() -> None:
-    args = parse_args()
-    use_cuda = (not args.cpu) and torch.cuda.is_available()
-    device = torch.device("cuda" if use_cuda else "cpu")
+    device = torch.device("cuda" if (not args.cpu) and torch.cuda.is_available() else "cpu")
     print(f"PyTorch {torch.__version__} | Running basics demo on device: {device}")
 
     if args.section == "all":
@@ -398,7 +376,7 @@ def main() -> None:
     else:
         SECTIONS[args.section](device)
 
-    print("演示完成！建议接下来对照教程去完成 `phase1/01_tensor_exercises.py`。")
+    print("演示完成！下一步建议先做 6 道微操热身题：`uv run python phase1/01a_micro_drills.py`")
 
 
 if __name__ == "__main__":

@@ -154,6 +154,7 @@ class MeanPoolingClassifier(nn.Module):
         super().__init__()
         self.embedding = nn.Embedding(vocab_size, embed_dim, padding_idx=pad_id)
         self.net = nn.Sequential(
+            nn.LayerNorm(embed_dim),
             nn.Dropout(dropout),
             nn.Linear(embed_dim, hidden_dim),
             nn.ReLU(),
@@ -258,6 +259,25 @@ def save_curves(history: dict[str, list[float]], output_path: Path) -> None:
     print(f"Saved training curves to {output_path}")
 
 
+@torch.no_grad()
+def predict_text(
+    model: nn.Module,
+    vocab: Vocab,
+    text: str,
+    device: torch.device,
+) -> tuple[str, float]:
+    """单条新句子推理（Inference）：锁死权重、关 Dropout、关求导图，输出类别与置信度。"""
+    model.eval()
+    ids = vocab.encode(text)
+    input_ids = torch.tensor([ids], dtype=torch.long, device=device)  # (B=1, T)
+    attention_mask = torch.ones((1, len(ids)), dtype=torch.float32, device=device)  # (B=1, T)
+    logits = model(input_ids, attention_mask)  # (1, 2)
+    probs = torch.softmax(logits, dim=-1)[0]  # (2,)
+    pred_id = int(probs.argmax().item())
+    label_name = "正面(1)" if pred_id == 1 else "负面(0)"
+    return label_name, float(probs[pred_id].item())
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Phase 1 PyTorch Sentiment Classifier")
     parser.add_argument("--data-jsonl", type=Path, default=None, help="自定义 JSONL 数据集路径")
@@ -277,6 +297,18 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=None,
         help="保存 Loss/Acc 曲线图路径，例如 outputs/phase1_curves.png",
+    )
+    parser.add_argument(
+        "--save-ckpt",
+        type=Path,
+        default=None,
+        help="保存验证集 val_loss 最低时的最优权重，例如 outputs/best_sentiment.pt",
+    )
+    parser.add_argument(
+        "--predict",
+        type=str,
+        default=None,
+        help="训练完成后额外预测一条你自定义的英文评论",
     )
     parser.add_argument("--swanlab", action="store_true", help="将指标上报到 SwanLab")
     return parser.parse_args()
@@ -337,6 +369,10 @@ def main() -> None:
         f"Training on {device} | train={len(train_ds)}, val={len(val_ds)}, "
         f"vocab={len(vocab)}, epochs={epochs}, fast_dev_run={args.fast_dev_run}"
     )
+    print(
+        "指标说明: train_loss/train_acc = 训练集(习题册)误差与答对率 | "
+        "val_loss/val_acc = 验证集(模拟考)误差与答对率\n"
+    )
 
     history: dict[str, list[float]] = {
         "train_loss": [],
@@ -344,6 +380,9 @@ def main() -> None:
         "val_loss": [],
         "val_acc": [],
     }
+    best_val_loss = float("inf")
+    best_epoch = 0
+    best_state: dict[str, torch.Tensor] | None = None
 
     for epoch in range(1, epochs + 1):
         tr_loss, tr_acc = train_one_epoch(model, train_loader, criterion, optimizer, device)
@@ -353,6 +392,13 @@ def main() -> None:
         history["train_acc"].append(tr_acc)
         history["val_loss"].append(va_loss)
         history["val_acc"].append(va_acc)
+
+        # 早停/最优权重跟踪：始终记住模拟考 val_loss 最低那一轮的旋钮数值
+        is_best = va_loss < best_val_loss
+        if is_best:
+            best_val_loss = va_loss
+            best_epoch = epoch
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
         if swanlab_run is not None:
             swanlab_run.log(
@@ -366,14 +412,37 @@ def main() -> None:
             )
 
         if epoch == 1 or epoch == epochs or epoch % max(1, epochs // 5) == 0:
+            star = " *best*" if is_best else ""
             print(
                 f"Epoch {epoch:02d}/{epochs:02d} | "
                 f"train_loss={tr_loss:.4f} train_acc={tr_acc:.3f} | "
-                f"val_loss={va_loss:.4f} val_acc={va_acc:.3f}"
+                f"val_loss={va_loss:.4f} val_acc={va_acc:.3f}{star}"
             )
+
+    print(f"\n最优验证集轮次: Epoch {best_epoch:02d} (val_loss={best_val_loss:.4f})")
+    if best_state is not None:
+        model.load_state_dict(best_state)
+        if args.save_ckpt is not None:
+            args.save_ckpt.parent.mkdir(parents=True, exist_ok=True)
+            torch.save(best_state, args.save_ckpt)
+            print(f"Saved best model checkpoint to {args.save_ckpt}")
 
     if args.save_plot is not None:
         save_curves(history, args.save_plot)
+
+    # 推理演示：加载最优权重后，拿真实新句子验证模型到底能不能干活
+    demo_texts = [
+        "this app is really smooth and fast",
+        "the update is buggy and very laggy",
+        "clean interface and reliable workflow",
+    ]
+    if args.predict:
+        demo_texts.append(args.predict)
+
+    print("\n=== 推理演示（使用最优 Epoch 权重，model.eval() + torch.no_grad()）===")
+    for text in demo_texts:
+        label_name, confidence = predict_text(model, vocab, text, device)
+        print(f"  \"{text}\" -> {label_name} (置信度 {confidence:.1%})")
 
 
 if __name__ == "__main__":

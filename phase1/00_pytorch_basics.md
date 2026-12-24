@@ -1,30 +1,25 @@
-# PyTorch 核心 API 第一性原理入门教程（面向 Android / Kotlin 工程师）
+# Step 3：PyTorch 核心 API 第一性原理入门教程（面向 Android / Kotlin 工程师）
 
-> **为什么先看这份文档？**
-> 直接打开 `01_tensor_exercises.py` 或 `02_sentiment_classifier.py`，看到 `unsqueeze(-1)`、`torch.triu(..., diagonal=1)`、`keepdim=True`、`loss.backward()`、`nn.Embedding`，很容易觉得像在背“天书咒语”。
+> **阅读前提**：请先读完 [00_mental_model.md](00_mental_model.md)（熟悉“参数旋钮、Embedding 表、`(B, T, D)`、Padding+Mask、前向传播、Softmax、Loss、梯度与链式法则”）。
 >
-> 这份教程不堆砌 API 手册，而是严格按 **第一性原理（为什么需要它 → 怎么用 & Shape 怎么变 → 高频踩坑）**，把 Phase 1 后续所有练习与训练代码真正用到的 PyTorch 核心 API 拆成 **5 个循序渐进的模块**。
+> **编写原则**：本教程不按文档字母表堆砌 API，而是严格按 **“为什么需要它 → 用法与 Shape 变化 → 常见踩坑”** 拆成 5 个递进模块，**绝不提前使用没解释过的概念**。
 >
-> **建议学法（边读边跑）**：每看完 1 个模块，立刻在终端运行配套脚本对应章节，亲眼看 Tensor 的数值和 `.shape` 变化：
+> **推荐学法（读一章、跑一章）**：
 > ```bash
-> # 运行全部 5 个模块
-> uv run python phase1/00_pytorch_basics_demo.py
->
-> # 或按模块分段运行（推荐：读一章、跑一章）
-> uv run python phase1/00_pytorch_basics_demo.py --section 1
+> uv run python phase1/00_pytorch_basics_demo.py --section 1   # 每次只跑 1 个模块
 > ```
 
 ---
 
-## 全局路线图：这 5 个模块如何铺垫后续实战？
+## 全局路线图：这 5 个模块如何铺垫后续动手训练？
 
-| 模块 | 核心主题 | 对应配套演示 | 直接铺垫的后续实战 |
+| 模块 | 核心主题 | 对应演示命令 | 对应后续动手练习 |
 | :--- | :--- | :--- | :--- |
-| **模块 1** | Tensor 创建、`dtype`、元信息与设备迁移 | `--section 1` | 所有脚本的基础设施（CPU / 5060 Ti 通用写法） |
-| **模块 2** | 形状变换与广播机制（Broadcasting） | `--section 2` | `01` 的 Softmax 广播、`02` 的 `attention_mask.unsqueeze(-1)` |
-| **模块 3** | 矩阵乘法与张量算子 | `--section 3` | **精准铺垫 `01_tensor_exercises.py`**（3 个手写练习全覆盖） |
-| **模块 4** | 自动求导（Autograd）与梯度管理 | `--section 4` | `02` 的 `zero_grad()` / `backward()` / `torch.no_grad()` |
-| **模块 5** | 神经网络模块与数据加载流水线 | `--section 5` | **精准铺垫 `02_sentiment_classifier.py`** 完整训练闭环 |
+| **模块 1** | Tensor 创建、`dtype`、元信息与设备迁移 | `--section 1` | 所有脚本的基础设施（CPU / 5060 Ti 通用） |
+| **模块 2** | 内存步长 `stride`、形状变换与广播 | `--section 2` | `01a_micro_drills.py` 微操题 1～3 |
+| **模块 3** | 矩阵乘法、掩码与归约算子（Softmax 积木） | `--section 3` | **`01_tensor_exercises.py`**（3 道张量手写题） |
+| **模块 4** | 自动求导（Autograd）与梯度管理 | `--section 4` | `01a_micro_drills.py` 微操题 5 |
+| **模块 5** | 神经网络积木（含 `LayerNorm`）、数据加载与权重保存 | `--section 5` | **`02a_train_loop_practice.py`** & **`02_sentiment_classifier.py`** |
 
 ---
 
@@ -33,239 +28,216 @@
 > 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 1`
 
 ### 1.1 为什么需要 Tensor？
-
-- **原始问题**：神经网络的本质是对成千上万个数字做批量加乘。如果用 Python `list` 嵌套 `for` 循环，每个数字都是独立堆对象（类似 Kotlin 里的装箱 `List<List<Any>>`），既慢又无法交给 GPU 并行计算。
-- **核心破局**：`torch.Tensor` 是一块**连续内存的多维数值数组**（类比 Kotlin/JVM 的 `FloatArray` + `DirectByteBuffer`），但多出两项“超能力”：
-  1. 可一键搬到 **CUDA GPU 显存**上，让数千个核心并行算矩阵；
-  2. 支持**自动求导（Autograd）**，能记住每一步算术轨迹用来反向更新参数。
+- **原始问题**：如果用 Python `list` 嵌套 `for` 循环做几百万次加乘，每个数字都是独立对象（类似 Kotlin 的装箱 `List<List<Any>>`），既慢又没法交给显卡（GPU）并行算。
+- **核心破局**：`torch.Tensor` 是一块**连续内存的多维数值数组**（类比 Kotlin/JVM 的 `FloatArray` + `DirectByteBuffer`），并且额外带两项能力：
+  1. 可整块搬进 **GPU 显存**并行计算；
+  2. 可记录计算步骤，供模块 4 自动算出梯度。
 
 ### 1.2 核心用法与 Shape 变化
 
 #### (1) 创建 Tensor
-
 ```python
 import torch
 
-# 1. 从 Python 列表创建（指定 dtype 是好习惯）
+# 1. 从 Python 列表创建（显式写 dtype 是好习惯）
 x = torch.tensor([[1.0, 2.0, 3.0],
                   [4.0, 5.0, 6.0]], dtype=torch.float32)  # shape: (2, 3)
 
-# 2. 按形状快速生成
+# 2. 按指定形状快速生成
 zeros = torch.zeros(2, 3)                    # 全 0，默认 float32，shape: (2, 3)
 ones  = torch.ones(2, 3)                     # 全 1，默认 float32，shape: (2, 3)
-pad   = torch.full((2, 4), fill_value=0, dtype=torch.long)  # 指定填充值（动态 Padding 常用）
-rand  = torch.randn(2, 3)                    # 标准正态分布 N(0, 1)，模拟权重/特征
+pad   = torch.full((2, 4), fill_value=0, dtype=torch.long)  # 全部填成 0（补齐短句时常用）
+rand  = torch.randn(2, 3)                    # 均值为 0、标准差为 1 的随机小数（模拟随机初始化参数）
 seq   = torch.arange(0, 6)                   # [0, 1, 2, 3, 4, 5]，shape: (6,)
 
-# 3. 照着已有张量的 shape/dtype/device 创建（非常安全，不会跨设备报错）
-same_zeros = torch.zeros_like(x)             # 与 x 同 shape、同 dtype、同 device
+# 3. 照着已有张量的 shape / dtype / device 创建（最安全，不会跨设备报错）
+same_zeros = torch.zeros_like(x)
 ```
 
-#### (2) 三大高频 `dtype`（务必分清，就像 Kotlin 的 `Float` / `Long` / `Boolean`）
+#### (2) 三大高频数据类型 `dtype`（类比 Kotlin 的 `Float` / `Long` / `Boolean`）
 
-| `dtype` | 典型用途 | 常见使用场景 |
+| `dtype` | 解决什么问题 | 典型存放内容 |
 | :--- | :--- | :--- |
-| `torch.float32`（默认浮点） | 神经网络权重、特征向量、Loss、浮点权重 Mask | `nn.Linear`、`nn.Embedding` 输出、`attention_mask` |
-| `torch.long`（即 `int64`） | **离散索引**（Token ID、分类标签） | `nn.Embedding(input_ids)`、`nn.CrossEntropyLoss(logits, targets)` |
-| `torch.bool` | **条件掩码**（哪些位置有效/需要屏蔽） | `torch.triu(..., diagonal=1)`、`Tensor.masked_fill(mask, ...)` |
+| `torch.float32`（默认小数） | 存连续数值、参与加乘和梯度更新 | 模型参数、词向量特征、Loss、有效词权重掩码 |
+| `torch.long`（64 位整数） | **存离散编号/下标**（整数本身不求导） | 词的整数 ID（Token ID）、分类标准答案标签（0 或 1） |
+| `torch.bool`（布尔开关） | **存“是/否”条件掩码** | 标记哪些位置需要被屏蔽或保留 |
 
-#### (3) 查看元信息 & 单值提取
-
+#### (3) 查看元信息与取出单个 Python 数值
 ```python
 x = torch.randn(4, 6, 8)
-x.shape      # torch.Size([4, 6, 8]) —— 调试 AI 代码的第一眼永远看它！
-x.size(0)    # 4 —— 取第 0 维长度（batch_size 常用）
-x.ndim       # 3 —— 维度数量（标量 0、向量 1、矩阵 2、3D 批矩阵 3）
-x.dtype      # torch.float32
-x.device     # device(type='cpu') 或 device(type='cuda', index=0)
+x.shape        # torch.Size([4, 6, 8]) —— 调试 AI 代码第一眼永远先打印它！
+x.size(0)      # 4 —— 取出第 0 维长度（常用来取当前这一批有几句话）
+x.ndim         # 3 —— 维度个数（单个数字 0、一维向量 1、二维矩阵 2、三维批量矩阵 3）
+x.dtype        # torch.float32
+x.device       # device(type='cpu') 或 device(type='cuda', index=0)
 
 scalar = torch.tensor(3.14)
-scalar.item()  # 3.14 (纯 Python float，仅限单元素 Tensor，日志记录 Loss 必用)
+scalar.item()  # 3.14（把“只有 1 个元素”的 Tensor 转回普通 Python float，打日志必用）
 ```
 
-#### (4) 设备迁移：`.to(device)`（Codespaces CPU 与 家里 5060 Ti 通用写法）
-
+#### (4) 设备迁移：`.to(device)`（Codespaces CPU 与 家里 5060 Ti 通用）
 ```python
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-# 方式 A：创建后迁移（注意必须接返回值！）
+# 方式 A：先创建再迁移（必须接返回值！）
 x = torch.randn(2, 3)
 x = x.to(device)
 
-# 方式 B：直接在目标设备上创建（更省一次拷贝，01_tensor_exercises.py 强烈推荐）
+# 方式 B：直接指定在目标设备上创建（省一次内存拷贝，推荐）
 mask = torch.ones(4, 4, device=x.device, dtype=torch.bool)
 ```
 
 ### 1.3 常见踩坑
-
-1. **忘记接收 `Tensor.to(device)` 的返回值**：
-   - 错误：`x.to(device)` —— `Tensor.to()` **不是原地修改**，返回的是新张量，`x` 仍然留在 CPU！
-   - 正确：`x = x.to(device)`。（对比：`model.to(device)` 会原地把内部参数搬过去，但习惯上仍写成 `model = model.to(device)`。）
-2. **CPU Tensor 和 GPU Tensor 混算**：
-   - 在写 `apply_causal_mask(scores)` 时，如果 `scores` 在 `cuda` 上，而你写了 `torch.ones(T, T)`（默认在 CPU），两者一做 `masked_fill` 就会炸 `RuntimeError: Expected all tensors to be on the same device`。
-   - **铁律**：在函数里新建辅助张量时，一律传 `device=scores.device` 或用 `torch.zeros_like(scores)`。
-3. **`dtype` 传错**：
-   - `nn.Embedding` 和 `nn.CrossEntropyLoss` 的索引/标签**强制要求 `torch.long`（`int64`）**，传 `float32` 或 `int32` 会直接报错。
+1. **忘接 `x.to(device)` 的返回值**：`Tensor.to()` **不会原地修改 `x`**，只写 `x.to(device)` 后 `x` 依然留在 CPU 上；必须写成 `x = x.to(device)`。
+2. **CPU Tensor 和 GPU Tensor 混着算**：例如输入张量 `x` 在显卡 `cuda:0` 上，你顺手新建的辅助张量没传 `device=x.device`（默认在 `cpu`），两者一运算立刻报 `Expected all tensors to be on the same device`。**铁律：函数里新建辅助张量一律传 `device=x.device` 或用 `torch.zeros_like(x)`。**
+3. **索引/标签传错 `dtype`**：查 Embedding 表和算交叉熵标签**强制要求 `torch.long`**，传小数或 `int32` 会直接报错。
 
 ---
 
-## 模块 2：形状变换与广播（Broadcasting）
+## 模块 2：内存步长 `stride`、形状变换与广播（Broadcasting）
 
 > 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 2`
 
 ### 2.1 为什么需要形状变换与广播？
-
-- **原始问题**：
-  1. 神经网络像一条强类型数据流水线：上一层吐出 `(B, T, D)`，下一层可能要求 `(B, D, T)` 或 `(B, T, 1)`，必须无痛调整维度视图；
-  2. 如果要把一个句子权重 `mask` `(B, T, 1)` 乘到词向量 `emb` `(B, T, D)` 上，难道要先把 `mask` 复制 `D=64` 份浪费显存吗？
+还记得 [00_mental_model.md](00_mental_model.md) 里的黄金三维符号 **`(B, T, D)`**（`B`=几句话、`T`=每句几个词、`D`=每词多少维）吗？
+- **原始问题 1**：上一层吐出 `(B, T, D)`，下一层乘法可能需要 `(B, D, T)`；难道每次变形都要把几百 MB 显存重新拷贝一遍吗？
+- **原始问题 2**：把有效词掩码 `mask` 形状 `(B, T, 1)` 乘到词向量 `(B, T, D)` 上，难道要真的把 `mask` 复制 `D=64` 份浪费显存吗？
 - **核心破局**：
-  - **形状变换**大多只改“读取步长元数据（`stride`）”，几乎零拷贝；
-  - **广播（Broadcasting）**在逻辑上自动把长度为 `1` 的维度沿轴“拉伸对齐”，**不真正复制内存**就能完成逐元素运算。
+  1. **内存步长（`stride`）**：不管 Tensor 是 2 维还是 3 维，底层显存其实都是**拉平的一维连续数组**。`stride` 记录了“沿每一维往前走 1 格，要跳过几个元素”。很多变形（如转置）只改 `stride` 元数据，**零拷贝**！
+  2. **广播（Broadcasting）**：在逻辑上把长度为 `1` 的维度自动沿轴拉伸对齐，**不真正复制内存**就能完成逐元素加减乘除。
+
+```text
+直观理解 stride（以 2x3 矩阵 [[0, 1, 2], [3, 4, 5]] 为例）：
+  底层一维内存始终是：[0, 1, 2, 3, 4, 5]
+  - 正常读取 (2, 3)：换行跳 3 格，换列跳 1 格 → stride = (3, 1)  [连续]
+  - 转置后   (3, 2)：换行跳 1 格，换列跳 3 格 → stride = (1, 3)  [底层没搬家，但不再按行连续！]
+```
 
 ### 2.2 核心用法与 Shape 变化
 
 #### (1) `reshape` vs `view`（重排形状）
-
 ```python
-x = torch.arange(12)      # shape: (12,)
-a = x.reshape(3, 4)       # shape: (3, 4)
-b = x.view(2, -1)         # -1 表示“自动推导这一维”，shape: (2, 6)
+x = torch.arange(12)     # shape: (12,)
+a = x.reshape(3, 4)      # shape: (3, 4)
+b = x.view(2, -1)        # -1 表示“让 PyTorch 自动算出这一维是 6”，shape: (2, 6)
 ```
-
-- **区别**：`view()` 严格要求张量在内存中**连续（contiguous）**，零拷贝；`reshape()` 优先零拷贝（等同 `view`），但如果内存不连续会自动先拷贝再变形，不会报错。**日常优先用 `reshape()`**。
+- **区别**：`view()` 严格要求底层内存**连续（`is_contiguous() == True`）**，零拷贝；`reshape()` 优先零拷贝，如果发现内存不连续（例如刚做过转置），会自动先整理拷贝一份再变形，不会报错。**日常优先用 `reshape()`。**
 
 #### (2) `unsqueeze` 与 `squeeze`（增删长度为 1 的维度）
-
 ```python
-# 02_sentiment_classifier.py 中的真实场景：
+# 真实场景：mask 是 (B=2, T=3)，想和词向量 (B=2, T=3, D=4) 相乘
 attention_mask = torch.tensor([[1.0, 1.0, 0.0],
-                               [1.0, 1.0, 1.0]])  # shape: (B=2, T=3)
+                               [1.0, 1.0, 1.0]])  # shape: (2, 3)
 
-# 在最后插入一维（dim=-1），准备与词向量 (B=2, T=3, D=4) 相乘
+# 在最后插入一个长度为 1 的维度（dim=-1 表示最后一维）
 mask_3d = attention_mask.unsqueeze(-1)            # shape: (2, 3, 1)
 
-# 去掉指定长度为 1 的维度
+# 去掉指定位置长度为 1 的维度
 back_2d = mask_3d.squeeze(-1)                     # shape: (2, 3)
 ```
 
 #### (3) `transpose`（交换两个维度）
-
 ```python
-k = torch.randn(2, 4, 8)     # shape: (B=2, T=4, D=8)
-k_t = k.transpose(1, 2)      # 交换第 1 维和第 2 维 -> shape: (2, 8, 4)
-# 也可以用负索引写 transpose(-2, -1)，无论 3D 还是 4D（多头注意力）都能转置最后两维！
+x = torch.randn(2, 4, 8)     # shape: (B=2, T=4, D=8)
+x_t = x.transpose(1, 2)      # 交换第 1 维和第 2 维 -> shape: (2, 8, 4)
+# 用负索引 transpose(-2, -1) 永远表示“转置最后两个维度”
 ```
 
-#### (4) Broadcasting（广播）维度对齐规则
+#### (4) 什么是“归约运算（Reduction）”与 `keepdim=True`？
+- **大白话定义**：所谓**归约运算**，就是沿着指定维度把“一堆数压缩成 1 个数”的操作——最常见就是 `sum`（求和）、`mean`（求平均）、`max`（求最大值）。
+- 默认情况下，被压缩的那一维会**直接消失**（比如 `(2, 3)` 沿 `dim=-1` 求和变成 `(2,)`）；如果传了 **`keepdim=True`**，那一维会**保留成长度 `1`**（变成 `(2, 1)`），专门用来配合下面讲的广播！
 
-记住 **两条黄金法则**，10 秒判断任意两个张量能否广播：
-
-1. **从最右边（最后一维）向左对齐**，缺少的高维自动在左边补 `1`；
-2. 对齐后的每一维，只要满足 **“两者相等”** 或 **“其中至少一个是 1”**，就能广播，结果该维取较大值；否则直接报 `RuntimeError`。
+#### (5) Broadcasting（广播）两条黄金判断法则
+10 秒判断任意两个张量能不能一起做逐元素 `+ - * /`：
+1. **从最右边（最后一维）向左对齐**，维度少的那个自动在最左边补 `1`；
+2. 对齐后的每一维，必须满足 **“两个数相等”** 或 **“其中至少有一个是 `1`”**，否则报错。
 
 ```text
-示例 A（02_sentiment_classifier.py 的 Masked Mean Pooling）：
+示例 A（词向量屏蔽 <pad> 补位）：
   emb   : (B=2, T=3, D=64)
-  mask  : (B=2, T=3,   1 )   <-- 由 (2, 3).unsqueeze(-1) 得到
+  mask  : (B=2, T=3,   1 )   <-- 用 unsqueeze(-1) 补出最后一维 1
   -------------------------
-  结果  : (B=2, T=3, D=64)   ✓ 第 2 维 1 自动对齐到 64
+  结果  : (B=2, T=3, D=64)   ✓ 1 自动拉伸对齐 64
 
-示例 B（01_tensor_exercises.py 的 Stable Softmax）：
-  x     : (B=2, T=4)
-  x_max : (B=2,   1)         <-- 由 x.max(dim=-1, keepdim=True).values 得到
+示例 B（每行减去“本行最大值”）：
+  x     : (2, 4)
+  x_max : (2, 1)             <-- 归约时加了 keepdim=True
   -------------------------
-  x-max : (B=2, T=4)         ✓ 每行各自减去“本行”的最大值
+  x-max : (2, 4)             ✓ 每行减的都是自己那一行的最大值
 
-示例 C（没有 keepdim=True 的反例！）：
-  x     : (B=2, T=4)
-  x_max : (     2  )         <-- 右对齐后被当成 (1, 2)！
+示例 C（忘写 keepdim=True 的灾难！）：
+  x     : (2, 4)
+  x_max : (   2)             <-- 右对齐后被当成 (1, 2)！
   -------------------------
-  结果  : 2 vs 4 不相等且都不是 1 -> 报错！
-          （更可怕的是：如果 x 是 (4, 4) 方阵，(4, 4) - (4,) 不会报错，
-            但会被当成 (4, 4) - (1, 4)，错把“行最大值”按列去减！）
+  结果  : 2 vs 4 不等且都不是 1 -> 报错！
+          （更危险：如果 x 是 (4, 4) 方阵，(4, 4) - (4,) 甚至不报错，
+            但会被当成 (4, 4) - (1, 4)，把“行最大值”错按“列”去减！）
 ```
 
 ### 2.3 常见踩坑
-
-1. **`transpose` 后直接调用 `view` 报错**：
-   - `transpose` 只改 stride 没搬数据，内存变不连续了。调用 `.view(...)` 会抛 `RuntimeError`。
-   - **解法**：改用 `.reshape(...)`，或者显式 `.contiguous().view(...)`。
-2. **裸调 `.squeeze()` 不传 `dim`**：
-   - 训练时 `batch_size=32` 没问题，上线推理来 1 条数据时 `batch_size=1`，裸调 `.squeeze()` 会把第 0 维 Batch 也一起削掉导致维度崩盘！
-   - **铁律**：永远写明维度，例如 `.squeeze(-1)`。
-3. **归约运算忘写 `keepdim=True` 导致静默广播错误**：
-   - 方阵 `(T, T)` 减去长度为 `T` 的 1D 向量不会报错，但语义完全反了（按列广播而非按行广播）。归约后还要和原张量做运算时，**无脑加 `keepdim=True`**。
+1. **`transpose` 后直接 `.view()` 报错**：因为步长不再连续，改用 `.reshape()` 或 `.contiguous().view()`。
+2. **裸调 `.squeeze()` 不传维度**：测试时一次只输 1 条数据（`B=1`），不传 `dim` 会把 Batch 维度也一起删掉！**铁律：永远显式传参，如 `.squeeze(-1)`。**
+3. **归约后还要和原张量做运算，忘写 `keepdim=True`**：牢记“归约后要回算，无脑加 `keepdim=True`”。
 
 ---
 
-## 模块 3：矩阵乘法与张量算子（精准铺垫 `01_tensor_exercises.py`）
+## 模块 3：矩阵乘法、掩码与 Softmax 算子（铺垫 `01_tensor_exercises.py`）
 
 > 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 3`
 
-这一节把 `01_tensor_exercises.py` 三道手写题要用到的全部积木逐一拆透。
-
 ### 3.1 批矩阵乘法：`@` 与 `torch.bmm`
-
-- **为什么需要**：在 Attention 里，每个样本都要算一次相似度矩阵 `Q @ K^T`。一个 Batch 有 `B` 个样本，用 `for` 循环跑 `B` 次会饿死 GPU；批矩阵乘法一次把 `B` 组矩阵并行算完。
+- **为什么需要**：一个 Batch 里有 `B` 条样本，每条样本都要做一次 2D 矩阵乘法 `(M, K) @ (K, N) -> (M, N)`。用 `for` 循环跑 `B` 次会饿死 GPU；批矩阵乘法一条指令把 `B` 组矩阵同时算完。
 - **用法与 Shape**：
   ```python
   a = torch.randn(4, 6, 8)   # (B=4, M=6, K=8)
   b = torch.randn(4, 8, 5)   # (B=4, K=8, N=5)
 
-  out1 = a @ b               # (4, 6, 5) —— 通用矩阵乘，支持 2D/3D/4D 及 Batch 广播
-  out2 = torch.bmm(a, b)     # (4, 6, 5) —— 严格 3D 批矩阵乘，不做广播，要求两张量必须同为 3D 且 B、K 严格匹配
+  out1 = a @ b               # (4, 6, 5) —— 通用矩阵乘（支持 2D/3D/4D 及 Batch 广播）
+  out2 = torch.bmm(a, b)     # (4, 6, 5) —— 严格 3D 批矩阵乘（Batch-Matrix-Multiply），要求两张量必须同为 3D 且 B、K 严格一致
   ```
-- **核心对齐口诀**：**前维（Batch）对齐，内维（`K`）消掉，外维（`M`, `N`）保留**：`(B, M, K) @ (B, K, N) -> (B, M, N)`。
-- **常见踩坑**：
-  - 混淆 `*` 和 `@`：`*` 是**逐元素相乘**（要求 shape 相同或可广播），`@` 才是**线性代数矩阵乘法**！
-  - `01_tensor_exercises.py` 练习 1 要求在维度不是 3D、或 `B` 不等、或 `K` 不对齐时主动 `raise ValueError`，检查 `a.ndim == 3`、`b.ndim == 3`、`a.shape[0] == b.shape[0]`、`a.shape[2] == b.shape[1]` 即可。
+- **核心对齐口诀**：**前维 `B` 对齐，内维 `K` 消掉，外维 `(M, N)` 保留**：`(B, M, K) @ (B, K, N) -> (B, M, N)`。
+- **常见踩坑**：**千万别混淆 `*` 和 `@`**！`*` 是对应位置逐元素相乘，`@` 才是线性代数矩阵乘法。
 
-### 3.2 上三角掩码：`torch.triu` + `masked_fill`
-
-- **为什么需要**：语言模型训练时整句话是一起喂进去并行算的。预测第 $i$ 个词时，只能看位置 $j \le i$（自己和过去），**绝对不能偷看 $j > i$（未来词）**。做法是把注意力分数矩阵的上三角（$j > i$）填成 $-\infty$，这样经过 Softmax 后 $e^{-\infty} = 0$，未来词的注意力权重就彻底清零。
+### 3.2 上三角因果掩码（Causal Mask）：`torch.triu` + `masked_fill`
+- **原始问题**：语言模型（如 GPT）训练时，会把一整句话（比如 `"我 爱 写 代码"`）一次性塞进模型并行算。当模型站在第 2 个字 `"爱"` 预测下一个字 `"写"` 时，它只能看自己和过去（`"我 爱"`），**绝对不能偷看未来的字（`"写 代码"`）**，就像做完形填空不能先翻答案页。
+- **核心破局**：在一个 `(T, T)` 的位置关联打分表里（第 `i` 行代表当前正在预测的位置，第 `j` 列代表被参考的位置），把满足 **`j > i`（严格上三角，即未来位置）** 的分数全部改成 **`-inf`（负无穷）**。这样下一步过 Softmax 时 $e^{-\infty} = 0$，未来词的参考权重就彻底归零！
 - **用法与 Shape**：
   ```python
   T = 4
-  # 创建 (T, T) 的布尔上三角掩码，diagonal=1 表示“不含主对角线，仅严格上三角 (j > i)”
+  # torch.triu = Triangle Upper（保留上三角，其余置 False）
+  # diagonal=1 表示“跳过主对角线（自己看自己允许），只选严格上三角 (j > i)”
   mask = torch.triu(torch.ones(T, T, dtype=torch.bool, device=scores.device), diagonal=1)
-  # mask 示意（True 代表未来位置）：
+  # mask 示意（True = 需要遮住的未来位置）：
   # [[False,  True,  True,  True],
   #  [False, False,  True,  True],
   #  [False, False, False,  True],
   #  [False, False, False, False]]
 
-  # scores: (B, T, T)，mask: (T, T) 会自动向右对齐广播成 (1, T, T) -> (B, T, T)
+  # scores: (B, T, T)，mask: (T, T) 通过右对齐自动广播为 (1, T, T) -> (B, T, T)
   masked_scores = scores.masked_fill(mask, float("-inf"))  # 返回新张量，shape: (B, T, T)
   ```
 - **常见踩坑**：
-  - **`diagonal=0` vs `diagonal=1`**：默认 `diagonal=0` 会把主对角线（当前 token 自己）也设成 `True`！结果第 0 行全变 `-inf`，做 Softmax 时 $0/0$ 直接出 `NaN`！因果掩码必须是 `diagonal=1`。
-  - **`mask` 的 `dtype` 与 `device`**：`masked_fill` 要求 `mask` 是 `torch.bool`，且必须和 `scores` 在同一 `device` 上。
-  - **`masked_fill` vs `masked_fill_`**：不带下划线返回新张量（安全）；带下划线 `_` 是原地修改，可能污染输入或破坏 Autograd 计算图。
+  1. **忘写 `diagonal=1`**：默认 `diagonal=0` 会把主对角线（当前词自己）也遮成 `-inf`！第 0 个词什么都看不了，全行都是 `-inf`，做 Softmax 时直接算成 `NaN`。
+  2. **`masked_fill` vs `masked_fill_`**：不带下划线返回新张量（安全）；带下划线 `_` 会原地修改原张量。
 
-### 3.3 沿轴归约与数值稳定 Softmax：`max` / `exp` / `sum`
-
-- **为什么需要**：模型输出的原始分数（`logits`）范围是 $(-\infty, +\infty)$，要变成和为 1 的概率分布，公式是：
-  $$\text{Softmax}(x_i) = \frac{e^{x_i}}{\sum_j e^{x_j}}$$
-  但计算机里 `float32` 遇到 $e^{1000}$ 会直接溢出成 `inf`，然后 `inf / inf = NaN`！
-  **第一性原理破局**：分子分母同乘 $e^{-c}$（即先对每个元素减去本行最大值 $c = \max(x)$）：
+### 3.3 手写数值稳定 Softmax：`max` / `exp` / `sum`
+- **原始问题**：`Softmax` 要计算 $e^{x_i} / \sum_j e^{x_j}$。但在 `float32` 精度下，只要某个分数达到 `1000`，$e^{1000}$ 就会溢出成 `inf`，最后 `inf / inf` 炸出 `NaN`！
+- **数学破局**：分子分母同时除以 $e^{c}$（其中 $c = \max(x)$ 是本行最大值），等价于**先让本行每个数都减去本行最大值**再取指数：
   $$\frac{e^{x_i - c}}{\sum_j e^{x_j - c}} = \frac{e^{-c} e^{x_i}}{e^{-c} \sum_j e^{x_j}} = \frac{e^{x_i}}{\sum_j e^{x_j}}$$
-  数学结果完全不变，但指数里的最大数变成了 $0$（$e^0 = 1$），彻底杜绝上溢！
+  最终概率**一模一样**，但减完后最大的数变成了 `0`（$e^0 = 1$），彻底消灭上溢！
 - **用法与 Shape**：
   ```python
   # x: (B=2, C=3)
-  x_max = x.max(dim=-1, keepdim=True).values   # shape: (2, 1) <-- 注意 .values !
-  shifted = x - x_max                          # shape: (2, 3)（广播）
-  exp_x = torch.exp(shifted)                   # shape: (2, 3)
-  denom = exp_x.sum(dim=-1, keepdim=True)      # shape: (2, 1)
-  probs = exp_x / denom                        # shape: (2, 3)，每行之和严格为 1.0
+  x_max = x.max(dim=-1, keepdim=True).values   # (2, 1) <-- 千万别漏 .values !
+  shifted = x - x_max                          # (2, 3) 广播相减
+  exp_x = torch.exp(shifted)                   # (2, 3)
+  denom = exp_x.sum(dim=-1, keepdim=True)      # (2, 1)
+  probs = exp_x / denom                        # (2, 3) 每行之和严格为 1.0
   ```
-- **顺便认识两个高频好帮手**（`02_sentiment_classifier.py` 会用到）：
-  - `tensor.clamp(min=1.0)`：把小于 `1.0` 的值截断为 `1.0`（防止除零，例如全 `<pad>` 句子长度为 0 时 `summed / lengths` 不炸 `NaN`）。
-  - `logits.argmax(dim=-1)`：直接返回最后一维最大值的**下标**（分类预测时不需要先做 Softmax，因为 `exp` 单调递增，最大值位置不变）。
-- **高频大坑（几乎每个新手必踩）**：
-  - **`x.max(dim=-1)` 返回的是二元组 `(values, indices)`，不是单个 Tensor！**
-    - 不传 `dim`：`x.max()` 返回整个张量的全局最大值（单个标量 Tensor）。
-    - 传了 `dim`：`x.max(dim=-1, keepdim=True)` 返回 `torch.return_types.max(values=..., indices=...)`，**必须取 `.values` 或 `[0]`** 才能做减法！
+- **顺便认识两个高频好帮手**：
+  - `tensor.clamp(min=1.0)`：把小于 `1.0` 的值强行托底到 `1.0`（防止算平均时遇到空句子除以 `0` 炸 `NaN`）。
+  - `logits.argmax(dim=-1)`：直接返回最后一维最大值的**下标**（只想知道模型选了哪一类时，不用先算 Softmax，因为 $e^x$ 单调递增，最大值位置不变）。
+- **高频大坑**：`x.max(dim=-1, keepdim=True)` 返回的是 `(values, indices)` **二元组**（同时告诉你“最大值是多少”和“它在第几格”），必须取 **`.values`** 才能做减法！
 
 ---
 
@@ -273,98 +245,95 @@ k_t = k.transpose(1, 2)      # 交换第 1 维和第 2 维 -> shape: (2, 8, 4)
 
 > 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 4`
 
-### 4.1 为什么需要自动求导？
+### 4.1 为什么需要 Autograd？
+在 [00_mental_model.md](00_mental_model.md) 积木 4 里，我们手算了 2 个旋钮的链式法则；真实模型有几万～几十亿个旋钮，不可能手写求导公式。
+- **核心机制**：只要给张量标上 `requires_grad=True`，PyTorch 会在前向传播时把每一步算术和**中间临时结果（术语叫“中间激活值”，就像我们手算例子里的 `a = 6`）**记进账本（计算图）；调用 `loss.backward()` 时，引擎从 `loss` 沿账本倒推一遍链式法则，自动把每个参数的梯度写进 `.grad`。
 
-- **原始问题**：哪怕一个迷你模型也有几万个参数，GPT 级别更是几十亿～数千亿参数。每次预测错了，怎么知道每个参数应该调大还是调小、调多少？手推偏导公式绝对不可能。
-- **核心破局**：PyTorch 的 **Autograd（动态计算图）** 就像 Android 的调用链 Trace：只要张量标记了 `requires_grad=True`，它在前向计算中的每一次加减乘除都会被自动记录下来；调用 `loss.backward()` 时，引擎从 `loss` 倒着应用高中微积分的**链式法则**，一次性把每个参数的偏导数（梯度）算出来并存到 `.grad` 属性里。
-
-### 4.2 核心用法与机制拆解
-
+### 4.2 最小可运行代码对照
 ```python
-# 1. 声明可学习参数（requires_grad=True 开启追踪）
+# 拟合 y = w * x + b，目标答案 10.0（乘以 0.5 让误差导数恰好等于 y_pred - y_true，方便心算）
 w = torch.tensor(2.0, requires_grad=True)
 b = torch.tensor(1.0, requires_grad=True)
 x = torch.tensor(3.0)
 y_true = torch.tensor(10.0)
 
-# 2. 前向传播（自动构建计算图）：y_pred = 2*3 + 1 = 7，误差 = (7 - 10)^2 = 9
+# 1. 前向传播：y_pred = 2*3 + 1 = 7.0，比目标 10.0 偏小了 -3.0
 y_pred = w * x + b
-loss = (y_pred - y_true) ** 2
+loss = 0.5 * (y_pred - y_true) ** 2          # 0.5 * (-3)^2 = 4.5
 
-# 3. 反向传播：沿着计算图自动求偏导
+# 2. 反向传播（纯算账，不动参数）：
 loss.backward()
-# d(loss)/dw = 2 * (y_pred - y_true) * x = 2 * (-3) * 3 = -18.0
-# d(loss)/db = 2 * (y_pred - y_true) * 1 = 2 * (-3) * 1 = -6.0
-print(w.grad, b.grad)  # tensor(-18.), tensor(-6.)
+# 链式法则：梯度 = 误差(-3.0) × 各自局部传动比
+# w 传动比是 x=3.0 -> w.grad = -3.0 * 3.0 = -9.0（负的，说明该调大 w）
+# b 传动比是 1.0   -> b.grad = -3.0 * 1.0 = -3.0（负的，说明该调大 b）
+print(w.grad, b.grad)
 
-# 4. 手动模拟一步梯度下降（必须在 no_grad 下修改参数，且之后要清零梯度）
-lr = 0.05
+# 3. 更新参数（在 torch.no_grad() 下改，不把“拧旋钮”这个动作也记进求导账本！）
+lr = 0.1
 with torch.no_grad():
-    w -= lr * w.grad   # w = 2.0 - 0.05 * (-18.0) = 2.9（往正确方向逼近！）
-    b -= lr * b.grad   # b = 1.0 - 0.05 * (-6.0)  = 1.3
-w.grad.zero_()         # 清空梯度，避免下一轮累加！
+    w -= lr * w.grad                         # 2.0 - 0.1*(-9.0) = 2.9（自动调大！）
+    b -= lr * b.grad                         # 1.0 - 0.1*(-3.0) = 1.3
+w.grad.zero_()                               # 清空账本，防止下一轮累加！
 b.grad.zero_()
 ```
 
-#### 为什么必须有 `torch.no_grad()`？
-
-验证/推理阶段我们**只需要结果，不更新参数**。如果不包 `with torch.no_grad():`（或装饰器 `@torch.no_grad()`），PyTorch 仍会傻傻地保存每一层的中间激活值来建计算图——白白浪费大量显存，还拖慢速度。
-
 ### 4.3 常见踩坑
-
-1. **忘记清零梯度（`optimizer.zero_grad()` / `.grad.zero_()`）**：
-   - PyTorch **默认把每次 `backward()` 的梯度累加到 `.grad` 上**（设计初衷：显存不够时，连续跑 4 个小 Batch 累加梯度再更新一次，等效于 4 倍大 Batch，即 Gradient Accumulation）。
-   - 如果正常训练忘了清零，第 10 步的梯度里还混着第 1~9 步的历史残余，模型会剧烈震荡甚至 Loss 爆炸！（后面 Step 3 破坏性实验里你会亲手验证它。）
-2. **对非标量张量直接 `.backward()`**：
-   - `loss` 必须是单个标量（`shape == ()`）。如果 `loss` 是 `(B,)` 向量，直接调 `.backward()` 会报 `RuntimeError: grad can be implicitly created only for scalar outputs`——先 `.mean()` 或 `.sum()` 即可。
-3. **累加日志 Loss 时忘写 `.item()` 导致内存/显存泄漏**：
-   - 错误：`total_loss += loss` —— `loss` 带着整张计算图的引用，循环几百个 Batch 后所有历史计算图全被钉死在显存里直到 OOM！
-   - 正确：`total_loss += loss.item()`（取出纯 Python `float`，彻底断开计算图）。
+1. **忘记清零梯度**：PyTorch 默认把多次 `backward()` 的梯度**累加**到 `.grad`（专门为显存不够时“多跑几个小 Batch 凑够一个大 Batch 再更新”而设计）。正常训练忘写 `zero_grad()`，新旧梯度混在一起会剧烈震荡。
+2. **对非标量张量调 `.backward()`**：`loss` 必须是单个数字（`shape == ()`），否则先 `.mean()` 再 `.backward()`。
+3. **打日志累加 Loss 忘写 `.item()` 导致显存泄漏**：写 `total_loss += loss` 会把整张历史计算图钉死在显存里直到 OOM！必须写成 `total_loss += loss.item()`（取出纯 Python 小数，断开计算图）。
+4. **评估/推理忘写 `torch.no_grad()`**：不更新参数却依然缓存整张网络的中间激活值，白白浪费大量显存。
 
 ---
 
-## 模块 5：神经网络与数据加载核心 API（精准铺垫 `02_sentiment_classifier.py`）
+## 模块 5：神经网络积木、数据加载与权重保存（铺垫 `02a` 与 `02`）
 
 > 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 5`
 
-这一节把 `02_sentiment_classifier.py` 里从数据加载到模型前向、再到标准训练五步曲的全部核心 API 串成一条清晰流水线。
-
-### 5.1 Android 工程师秒懂的架构映射
+### 5.1 Android 工程师秒懂的组件映射
 
 | PyTorch 组件 | 解决什么问题 | Android / Kotlin 类比 |
 | :--- | :--- | :--- |
-| `Dataset` | 定义“总共有多少条数据”和“按索引取第 `i` 条” | 数据仓库 `Repository`（实现 `size` 和 `get(index)`） |
-| `DataLoader` + `collate_fn` | 自动打乱、分批、多进程预取；把变长样本补齐拼成一个 Batch 矩阵 | `PagingSource` + 批打包适配器（对齐变长数组） |
-| `nn.Module` | 封装网络层与前向逻辑，自动递归注册所有可学习参数并支持 `.to(device)` | `ViewGroup` / Jetpack Compose 组件树（统一管理子状态与生命周期） |
-| `nn.Embedding` | 把离散整数 Token ID 映射成稠密可学习向量 | 可梯度更新的 `HashMap<Int, FloatArray>` 查表层 |
-| `nn.Linear` + `nn.ReLU` | 线性空间变换 + 非线性激活（赋予拟合复杂边界的能力） | 仿射投影 + 阈值门控（`max(0, x)`） |
-| `nn.Dropout` | 训练时随机丢弃部分神经元防止“死记硬背” | 刻意注入的局部故障演练（Chaos Testing） |
-| `nn.CrossEntropyLoss` | 将原始分数转概率并与真实类别算交叉熵惩罚 | 可微的“连续打分裁判” |
-| `model.train()` / `model.eval()` | 切换“训练模式（开 Dropout）”与“考试模式（关随机性）” | Debug/Chaos 开关 vs Release 确定性执行 |
+| `Dataset` | 定义“总共有多少条数据”和“按索引取第 `i` 条” | 数据仓库 `Repository`（`size` + `get(i)`） |
+| `DataLoader` + `collate_fn` | 自动打乱、分批；把变长句子补齐成矩形 Batch + 生成 `mask` | 分页加载器 + 变长数组对齐适配器 |
+| `nn.Module` | 封装网络层与前向逻辑，自动管理全部参数和 `.to(device)` | `ViewGroup` / Compose 组件树（统一管理子状态） |
+| `nn.Embedding` | 把整数 Token ID 查表映射成可训练浮点向量 | 可动态调优的 `FloatArray[词表大小][维度D]` |
+| `nn.Linear` + `nn.ReLU` | 矩阵乘矩阵加偏置 + 逐元素条件开关 | 加权算分 + 软 `if-else` 门控 |
+| **`nn.LayerNorm`** | **防止深层网络数值越乘越炸或越缩越小** | **音频“自动增益控制”：每层输出统一拉回标准音量** |
+| `nn.Dropout` | 训练时随机关掉部分神经元防死记硬背 | 刻意注入的局部故障演练（Chaos Testing） |
+| `nn.CrossEntropyLoss` | 内置数值稳定 Softmax + 交叉熵，直接给 `logits` 算扣分 | 可求导的连续误差打分器 |
+| `model.train()` / `model.eval()` | 切换“训练期（开 Dropout）”与“考试期（关随机性）” | Debug 注入模式 vs Release 确定性模式 |
 
-### 5.2 核心用法与 Shape 追踪
+### 5.2 重点补齐 1：为什么需要 `nn.LayerNorm`（层归一化）？
+- **原始问题**：数据经过一层又一层矩阵乘法，数值很容易越乘越大（冲爆 `float32` 变 `NaN`）或者越乘越小（缩成 `0` 导致梯度消失、学不动）。
+- **核心破局**：`nn.LayerNorm(D)` 对**每一条样本自己的 `D` 个特征维度**做一次标准化——减掉本行均值、除以本行标准差，再乘上可学习的缩放/偏移旋钮，把数值稳稳拉回 **均值 ≈ `0`、标准差 ≈ `1`** 的舒适区间！
+- **Shape 变化**：**输入输出形状完全不变**，`(B, D) -> (B, D)` 或 `(B, T, D) -> (B, T, D)`。
+  ```python
+  norm = nn.LayerNorm(normalized_shape=64)
+  x = torch.randn(32, 64) * 1000.0   # 数值飙到上千
+  y = norm(x)                        # shape 仍是 (32, 64)，但每行均值 ≈ 0，标准差 ≈ 1！
+  ```
+  > 以后 Phase 2 你在现代大模型（Llama / Qwen）里看到的 `RMSNorm`，就是 `LayerNorm` 的精简加速版！
 
-#### (1) `Dataset` + `collate_fn` + `DataLoader`（变长文本动态 Padding）
+### 5.3 核心流水线代码（数据打包 → 模型前向 → 训练五步曲）
 
+#### (1) `Dataset` + `collate_fn` + `DataLoader`
 ```python
 from torch.utils.data import Dataset, DataLoader
 
 class ToyDataset(Dataset):
     def __init__(self, samples):
         self.samples = samples          # [(token_ids_list, label), ...]
-
     def __len__(self):
         return len(self.samples)
-
     def __getitem__(self, idx):
-        return self.samples[idx]        # 返回单条样本（长度各不相同）
+        return self.samples[idx]        # 返回单条变长样本
 
 def collate_fn(batch, pad_id=0):
     seqs, labels = zip(*batch)
     max_len = max(len(s) for s in seqs)
     B = len(seqs)
 
-    # 统一补齐到本 Batch 最长长度 max_len，并用 attention_mask 标记哪些是真词
+    # 补齐到本批最长长度 max_len，同时用 attention_mask 标出 1=真词, 0=补位
     input_ids = torch.full((B, max_len), fill_value=pad_id, dtype=torch.long)
     attention_mask = torch.zeros((B, max_len), dtype=torch.float32)
     for i, s in enumerate(seqs):
@@ -376,19 +345,17 @@ def collate_fn(batch, pad_id=0):
 loader = DataLoader(dataset, batch_size=2, shuffle=True, collate_fn=collate_fn)
 ```
 
-- **Shape 变化**：单条变长 `list[int]` → 经 `collate_fn` 打包为 `input_ids: (B, T_max)`（`long`）、`attention_mask: (B, T_max)`（`float32`）、`targets: (B,)`（`long`）。
-
-#### (2) `nn.Module` 搭建分类模型（完整追踪每一步 Shape）
-
+#### (2) `nn.Module` 搭建分类模型（含 `LayerNorm` 与完整 Shape 追踪）
 ```python
 from torch import nn
 
 class MiniTextClassifier(nn.Module):
     def __init__(self, vocab_size: int, embed_dim: int = 8, hidden_dim: int = 16, num_classes: int = 2):
-        super().__init__()  # 必须写！用于初始化内部参数注册表
-        # padding_idx=0: ID 为 0 的 <pad> 向量永远保持全 0 且不参与梯度更新
+        super().__init__()  # 必须写！初始化内部参数登记表
+        # padding_idx=0：保证编号 0 (<pad>) 对应的向量永远是全 0 且不参与更新
         self.embedding = nn.Embedding(vocab_size, embed_dim, padding_idx=0)
         self.net = nn.Sequential(
+            nn.LayerNorm(embed_dim),
             nn.Dropout(p=0.2),
             nn.Linear(embed_dim, hidden_dim),
             nn.ReLU(),
@@ -399,59 +366,50 @@ class MiniTextClassifier(nn.Module):
     def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
         emb = self.embedding(input_ids)            # (B, T) -> (B, T, D)
         mask = attention_mask.unsqueeze(-1)        # (B, T) -> (B, T, 1)
-        summed = (emb * mask).sum(dim=1)           # (B, T, D) -> (B, D)  屏蔽 <pad> 后沿句长求和
-        lengths = mask.sum(dim=1).clamp(min=1.0)   # (B, T, 1) -> (B, 1)  统计有效词数防除 0
+        summed = (emb * mask).sum(dim=1)           # (B, T, D) -> (B, D) 屏蔽补位后沿句长求和
+        lengths = mask.sum(dim=1).clamp(min=1.0)   # (B, T, 1) -> (B, 1) 真词个数（托底 1 防除 0）
         pooled = summed / lengths                  # (B, D) / (B, 1) -> (B, D) 广播求真词平均
-        logits = self.net(pooled)                  # (B, D) -> (B, num_classes)
-        return logits
+        return self.net(pooled)                    # (B, D) -> (B, num_classes) 输出原始 logits
 ```
 
-#### (3) 损失函数、优化器与标准训练五步曲
-
+#### (3) 训练五步曲 + 评估模式 + 权重保存加载（`state_dict`）
 ```python
-criterion = nn.CrossEntropyLoss()  # 内置 LogSoftmax + NLLLoss，直接收未归一化的 logits！
+criterion = nn.CrossEntropyLoss()  # 内置稳定 Softmax + 交叉熵，直接喂原始 logits！
 optimizer = torch.optim.AdamW(model.parameters(), lr=3e-3, weight_decay=1e-2)
 
-# 训练模式：开启 Dropout 等训练期行为
+# 训练模式
 model.train()
 for input_ids, attention_mask, targets in train_loader:
     input_ids, attention_mask, targets = input_ids.to(device), attention_mask.to(device), targets.to(device)
-
-    optimizer.zero_grad()                        # 1. 清空上一轮梯度
+    optimizer.zero_grad()                        # 1. 清空上一轮梯度账本
     logits = model(input_ids, attention_mask)    # 2. 前向传播 -> (B, 2)
-    loss = criterion(logits, targets)            # 3. 计算标量 Loss（targets 必须是 long 且 shape=(B,)）
-    loss.backward()                              # 4. 反向传播，计算所有参数的 .grad
-    optimizer.step()                             # 5. 优化器根据 .grad 更新参数
+    loss = criterion(logits, targets)            # 3. 算标量 Loss
+    loss.backward()                              # 4. 反向传播算所有参数的 .grad
+    optimizer.step()                             # 5. 优化器更新全部参数
 
-# 验证模式：关随机性 + 关计算图（两者缺一不可！）
+# 验证 / 推理模式（两句缺一不可！）
 model.eval()
 with torch.no_grad():
     val_logits = model(val_ids, val_mask)
+
+# 保存与加载最优权重（只存“拧好的旋钮字典” state_dict，不存脆弱的整对象 pickle）
+torch.save(model.state_dict(), "outputs/best_model.pt")
+model.load_state_dict(torch.load("outputs/best_model.pt", map_location=device, weights_only=True))
 ```
 
-### 5.3 常见踩坑
-
-1. **在 `nn.CrossEntropyLoss` 前手动加了 `Softmax`**：
-   - `CrossEntropyLoss` 内部已经帮你做了数值稳定的 `LogSoftmax`。如果你自己先 `F.softmax(logits)` 再喂给它，相当于做了一次**双重 Softmax**，会导致梯度严重变小、模型学不动！
-   - **铁律**：分类模型最后一层 `Linear` 直接输出原始 `logits`，不要加 `Softmax`。
-2. **只写 `model.eval()` 忘写 `torch.no_grad()`（或反过来）**：
-   - `model.eval()` 管的是**层的行为**（关 Dropout、固定 BatchNorm 统计量），但**不会关闭 Autograd**（依然白占显存）；
-   - `torch.no_grad()` 管的是**不建计算图**，但**不会关闭 Dropout**（验证结果依然随机抖动）。
-   - 验证完进入下一个 epoch 训练前，千万别忘了切回 `model.train()`！
-3. **调模型写了 `model.forward(x)` 而不是 `model(x)`**：
-   - `nn.Module` 重载了 `__call__`，直接写 `model(x)` 才会触发 PyTorch 的前后 Hook 机制。永远写 `model(x)`。
-4. **`__init__` 忘写 `super().__init__()` 或用普通 `list` 存子层**：
-   - 把多个 `nn.Linear` 放进普通 Python `list`（`self.layers = [nn.Linear(...)]`），PyTorch 注册不到里面的参数，`model.parameters()` 和 `model.to(device)` 都会漏掉它们。正确做法是用 `nn.Sequential` 或 `nn.ModuleList`。
-5. **变长样本忘记传 `collate_fn`**：
-   - 默认 `DataLoader` 会尝试用 `torch.stack` 把 Batch 内样本直接叠起来，只要两条句子长度不一样，立刻报错 `RuntimeError: stack expects each tensor to be equal size`。
+### 5.4 常见踩坑
+1. **在 `nn.CrossEntropyLoss` 前手动多加了一层 `Softmax`**：它会内部帮你算稳定 Softmax；自己提前算等于做两次 Softmax，会让梯度严重变小、学不动。**分类模型最后一层直接吐原始 `logits`。**
+2. **只写 `model.eval()` 忘写 `torch.no_grad()`（或反过来）**：`eval()` 关随机性（Dropout）但不省显存；`no_grad()` 省显存但不关 Dropout；且下一轮训练前记得切回 `model.train()`。
+3. **调模型写了 `model.forward(x)` 而不是 `model(x)`**：`model(x)` 才会走完 PyTorch 的标准调用入口（包含框架内部的前后回调处理），永远写 `model(x)`。
+4. **用普通 Python `list` 存多个子层**：`self.layers = [nn.Linear(...)]` 不会被登记进 `model.parameters()`，训练时压根更新不到！必须用 `nn.Sequential` 或 `nn.ModuleList`。
+5. **变长句子忘传 `collate_fn`**：默认 `DataLoader` 会尝试直接把长短不一的序列硬拼成矩形，立刻报错。
 
 ---
 
-## 动手巩固：下一步做什么？
-
-1. **立刻运行演示脚本**，亲眼核对上面 5 个模块的 Tensor 值与 Shape 输出：
-   ```bash
-   uv run python phase1/00_pytorch_basics_demo.py
-   ```
-2. **攻克张量手写练习**：打开 [phase1/01_tensor_exercises.py](01_tensor_exercises.py)，对照本教程**模块 1～3**完成 3 个 `TODO` 函数，直到 `3/3 已通过`。
-3. **读懂并跑通完整训练脚本**：对照本教程**模块 4～5**精读 [phase1/02_sentiment_classifier.py](02_sentiment_classifier.py)，先跑 `--fast-dev-run`，再去完成 `phase1/README.md` 里的正则化对比与破坏性实验！
+## 下一步做什么？
+不要一口气冲去写大题！严格按梯度走：
+1. 跑完配套演示：[00_pytorch_basics_demo.py](00_pytorch_basics_demo.py)
+2. 做 6 道 3～5 行微操热身：[01a_micro_drills.py](01a_micro_drills.py)（填平“看懂”到“会写”的鸿沟）
+3. 再攻克核心张量题：[01_tensor_exercises.py](01_tensor_exercises.py)
+4. 接着分步手写训练循环：[02a_train_loop_practice.py](02a_train_loop_practice.py)
+5. 最后对照完整参考实现跑消融实验与真句子推理：[02_sentiment_classifier.py](02_sentiment_classifier.py)
