@@ -1,0 +1,467 @@
+"""Phase 5 核心原理可运行演示：量化、离群值灾难、端侧资源估算与知识蒸馏。
+
+特点：
+    - 零外部大模型下载，仅依赖 PyTorch / NumPy / Python 标准库；
+    - 在公司 Codespaces CPU 上几秒即可跑通全部 4 个模块；
+    - 配合 `phase5/00_mental_model.md` 边读边跑效果最佳。
+
+用法示例：
+    uv run python phase5/00_quantization_and_perf_demo.py --section 1 --cpu
+    uv run python phase5/00_quantization_and_perf_demo.py --section 2 --cpu
+    uv run python phase5/00_quantization_and_perf_demo.py --section 3 --cpu
+    uv run python phase5/00_quantization_and_perf_demo.py --section 4 --cpu
+    uv run python phase5/00_quantization_and_perf_demo.py --section all
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+def get_device(force_cpu: bool = False) -> torch.device:
+    if not force_cpu and torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")
+
+
+def symmetric_quantize_per_row(
+    w: torch.Tensor, bits: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """按行对称量化到 [-(2^(bits-1)-1), 2^(bits-1)-1]。"""
+    qmax = (1 << (bits - 1)) - 1  # INT8 -> 127, INT4 -> 7
+    max_abs = w.abs().amax(dim=-1, keepdim=True)
+    scale = torch.clamp(max_abs / qmax, min=1e-8)
+    q = torch.round(w / scale).clamp(-qmax, qmax).to(torch.int8)
+    return q, scale
+
+
+def symmetric_dequantize(q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    return q.to(scale.dtype) * scale
+
+
+def groupwise_quantize_dequantize_int4(
+    w: torch.Tensor, group_size: int = 32
+) -> tuple[torch.Tensor, int]:
+    """Group-wise 分组对称 INT4 模拟量化，返回 (反量化张量, 组数)。"""
+    rows, cols = w.shape
+    if cols % group_size != 0:
+        raise ValueError(f"列数 {cols} 必须能被 group_size={group_size} 整除")
+    num_groups = cols // group_size
+    w_grouped = w.view(rows, num_groups, group_size)
+    qmax = 7
+    scale = torch.clamp(w_grouped.abs().amax(dim=-1, keepdim=True) / qmax, min=1e-8)
+    q = torch.round(w_grouped / scale).clamp(-qmax, qmax)
+    w_hat = (q * scale).view(rows, cols)
+    return w_hat, rows * num_groups
+
+
+# ============================================================================
+# Section 1: 对称 INT8 / INT4 量化手算演示 + 单离群值毁灭实验
+# ============================================================================
+def run_section_1(device: torch.device) -> None:
+    print("=" * 78)
+    print("Section 1：对称 INT8 / INT4 量化手算演示 & 单离群值（Outlier）灾难复现")
+    print("=" * 78)
+
+    normal_row = torch.tensor(
+        [[-0.45, -0.32, -0.18, -0.09, 0.11, 0.24, 0.37, 0.48]],
+        dtype=torch.float32,
+        device=device,
+    )
+
+    print("\n[实验 1A] 正常权重行（数值都在 [-0.5, 0.5] 之间）：")
+    print("原始 FP32 权重 :", np.round(normal_row[0].cpu().numpy(), 4).tolist())
+
+    for bits in (8, 4):
+        q, scale = symmetric_quantize_per_row(normal_row, bits=bits)
+        w_hat = symmetric_dequantize(q, scale)
+        err = (normal_row - w_hat).abs()
+        print(f"\n  -> 对称 INT{bits} (scale={scale.item():.5f}):")
+        print(f"     量化整数 q    : {q[0].cpu().tolist()}")
+        print(f"     反量化 w_hat  : {np.round(w_hat[0].cpu().numpy(), 4).tolist()}")
+        print(
+            f"     最大绝对误差  : {err.max().item():.5f} | 均方误差 MSE: {(err ** 2).mean().item():.6f}"
+        )
+
+    print("\n" + "-" * 78)
+    print("[实验 1B] 破坏性实验：把最后一个权重从 0.48 改成离群值 50.0！")
+    outlier_row = normal_row.clone()
+    outlier_row[0, -1] = 50.0
+    print("含离群值 FP32  :", np.round(outlier_row[0].cpu().numpy(), 4).tolist())
+
+    for bits in (8, 4):
+        q, scale = symmetric_quantize_per_row(outlier_row, bits=bits)
+        w_hat = symmetric_dequantize(q, scale)
+        normal_part_err = (outlier_row[0, :-1] - w_hat[0, :-1]).abs()
+        print(f"\n  -> 整行对称 INT{bits} (scale 被强行拉大到 {scale.item():.5f}):")
+        print(f"     量化整数 q    : {q[0].cpu().tolist()}")
+        print(f"     反量化 w_hat  : {np.round(w_hat[0].cpu().numpy(), 4).tolist()}")
+        print(
+            f"     前 7 个正常权重最大误差: {normal_part_err.max().item():.5f} "
+            f"| 变 0 的正常权重个数: {(q[0, :-1] == 0).sum().item()}/7"
+        )
+
+    print(
+        "\n结论：在整行 INT4 下，仅仅 1 个 50.0 就把尺子拉大到 7.14，导致前面 7 个正常小权重"
+        "全部被四舍五入碾成 0！\n"
+    )
+
+
+# ============================================================================
+# Section 2: Group-wise 分组 INT4 量化拯救离群值 + 真实压缩比核算
+# ============================================================================
+def run_section_2(device: torch.device) -> None:
+    print("=" * 78)
+    print("Section 2：Group-wise 分组 INT4（group_size=32）拯救离群值 & 真实字节压缩比")
+    print("=" * 78)
+
+    torch.manual_seed(42)
+    rows, cols = 64, 256
+    group_size = 32
+    w = torch.randn(rows, cols, device=device) * 0.25
+
+    # 每行随机注入 1 个离群值（幅度 35 ~ 55），模拟真实 Transformer 权重/激活的离群通道
+    outlier_cols = torch.randint(0, cols, (rows,), device=device)
+    outlier_vals = (torch.randint(0, 2, (rows,), device=device) * 2 - 1).float() * (
+        35.0 + 20.0 * torch.rand(rows, device=device)
+    )
+    w[torch.arange(rows, device=device), outlier_cols] = outlier_vals
+
+    num_params = rows * cols
+    fp32_bytes = num_params * 4  # FP32 = 4 字节/参数
+
+    # 1. 整行 INT8：每参数 1 字节 + 每行 1 个 FP16 scale (2 字节)
+    q8, s8 = symmetric_quantize_per_row(w, bits=8)
+    w_int8 = symmetric_dequantize(q8, s8)
+    int8_bytes = num_params * 1 + rows * 2
+
+    # 2. 整行 INT4：每参数 0.5 字节 + 每行 1 个 FP16 scale (2 字节)
+    q4, s4 = symmetric_quantize_per_row(w, bits=4)
+    w_int4_row = symmetric_dequantize(q4, s4)
+    int4_row_bytes = num_params // 2 + rows * 2
+
+    # 3. 分组 INT4 (group_size=32)：每参数 0.5 字节 + 每组 1 个 FP16 scale (2 字节)
+    w_int4_grp, total_groups = groupwise_quantize_dequantize_int4(
+        w, group_size=group_size
+    )
+    int4_grp_bytes = num_params // 2 + total_groups * 2
+
+    # 只看正常权重区域的误差，更能直观反映“正常信息是否被离群值毁掉”
+    normal_mask = torch.ones_like(w, dtype=torch.bool)
+    normal_mask[torch.arange(rows, device=device), outlier_cols] = False
+
+    results = [
+        ("FP32 基准", w, fp32_bytes),
+        ("整行 INT8 (Per-Row)", w_int8, int8_bytes),
+        ("整行 INT4 (Per-Row)", w_int4_row, int4_row_bytes),
+        (f"分组 INT4 (g={group_size})", w_int4_grp, int4_grp_bytes),
+    ]
+
+    header = (
+        f"{'方案':<22} | {'全局 MSE':>10} | {'正常区 MSE':>10} | "
+        f"{'最大误差':>8} | {'存储(KB)':>8} | {'有效bit/w':>9} | {'压缩比':>6}"
+    )
+    print(f"\n模拟权重矩阵 shape={tuple(w.shape)}（共 {num_params:,} 参数，每行含 1 个离群值）：\n")
+    print(header)
+    print("-" * len(header))
+
+    for name, w_hat, n_bytes in results:
+        diff = w - w_hat
+        mse_all = (diff ** 2).mean().item()
+        mse_norm = (diff[normal_mask] ** 2).mean().item()
+        max_err = diff.abs().max().item()
+        eff_bits = (n_bytes * 8.0) / num_params
+        ratio = fp32_bytes / n_bytes
+        print(
+            f"{name:<22} | {mse_all:>10.6f} | {mse_norm:>10.6f} | "
+            f"{max_err:>8.4f} | {n_bytes / 1024:>8.2f} | {eff_bits:>9.2f} | {ratio:>5.2f}x"
+        )
+
+    print(
+        "\n结论：分组 INT4（group_size=32）仅增加了 0.5 bit/w 的 scale 开销（有效 4.50 bit/w，"
+        "相对 FP32 压缩 7.11x），就把离群值隔离在单个小组内，正常区 MSE 暴降一个数量级以上！\n"
+    )
+
+
+# ============================================================================
+# Section 3: Android 手机端侧资源、KV Cache 与 Decode 速度估算器
+# ============================================================================
+@dataclass(frozen=True)
+class ModelArchSpec:
+    name: str
+    params_b: float
+    n_layers: int
+    n_kv_heads: int
+    head_dim: int
+
+
+def estimate_kv_cache_gb(spec: ModelArchSpec, n_ctx: int, kv_bytes: int = 2) -> float:
+    """估算 FP16 KV Cache 占用的内存（GB，按十进制 1e9 字节与带宽 GB/s 保持一致）。
+    公式：2 (K和V) * n_layers * n_kv_heads * head_dim * n_ctx * kv_bytes
+    """
+    total_bytes = 2 * spec.n_layers * spec.n_kv_heads * spec.head_dim * n_ctx * kv_bytes
+    return total_bytes / 1e9
+
+
+def fit_label(total_gb: float, limit_gb: float) -> str:
+    if total_gb <= limit_gb * 0.85:
+        return "安全"
+    if total_gb <= limit_gb:
+        return "吃紧"
+    return "高危/LMK"
+
+
+def run_section_3() -> None:
+    print("=" * 78)
+    print("Section 3：Android 手机端侧内存、KV Cache 与 Decode 理论速度估算器")
+    print("=" * 78)
+
+    mem_bw_gb_s = 50.0  # 典型旗舰手机 LPDDR5X 有效内存带宽（GB/s）
+    runtime_overhead_gb = 0.35  # 推理引擎缓冲区、词表、图计算临时内存估算
+    ram_8gb_budget = 3.5  # 8GB 手机留给单个前台 App 的安全物理内存上限
+    ram_12gb_budget = 6.0  # 12GB 手机留给单个前台 App 的安全物理内存上限
+
+    # 参考主流端侧 GQA 模型（如 Qwen2.5 / Llama-3 系列）的典型层数与 KV 头数
+    models = [
+        ModelArchSpec("0.5B", 0.5, n_layers=24, n_kv_heads=2, head_dim=64),
+        ModelArchSpec("1.5B", 1.5, n_layers=28, n_kv_heads=2, head_dim=128),
+        ModelArchSpec("3B", 3.0, n_layers=36, n_kv_heads=2, head_dim=128),
+        ModelArchSpec("7B", 7.0, n_layers=28, n_kv_heads=4, head_dim=128),
+    ]
+    quants = [
+        ("FP16", 16.0),
+        ("Q8_0", 8.5),
+        ("Q4_K_M", 4.8),
+    ]
+    contexts = [2048, 4096, 8192]
+
+    print(
+        f"\n假设条件：有效内存带宽 = {mem_bw_gb_s:.0f} GB/s | "
+        f"运行时额外开销 ≈ {runtime_overhead_gb:.2f} GB | "
+        f"8GB 手机安全预算 ≤ {ram_8gb_budget:.1f} GB | 12GB 手机 ≤ {ram_12gb_budget:.1f} GB"
+    )
+    print("核心公式：Decode 理论上限 (Tokens/s) ≈ 内存带宽 (GB/s) / 模型权重体积 (GB)\n")
+
+    print("[表 3A] 固定上下文 n_ctx = 4096 时，不同参数量与量化位宽对比：")
+    header_a = (
+        f"{'模型':<5} | {'量化':<6} | {'权重(GB)':>8} | {'KV4K(GB)':>8} | "
+        f"{'总占用(GB)':>10} | {'理论Tok/s':>9} | {'8GB机':<8} | {'12GB机':<8}"
+    )
+    print(header_a)
+    print("-" * len(header_a))
+
+    for spec in models:
+        kv_4k = estimate_kv_cache_gb(spec, n_ctx=4096)
+        for q_name, bpw in quants:
+            weight_gb = spec.params_b * (bpw / 8.0)
+            total_gb = weight_gb + kv_4k + runtime_overhead_gb
+            max_tps = mem_bw_gb_s / weight_gb
+            print(
+                f"{spec.name:<5} | {q_name:<6} | {weight_gb:>8.2f} | {kv_4k:>8.3f} | "
+                f"{total_gb:>10.2f} | {max_tps:>9.1f} | "
+                f"{fit_label(total_gb, ram_8gb_budget):<8} | "
+                f"{fit_label(total_gb, ram_12gb_budget):<8}"
+            )
+
+    print("\n[表 3B] 固定 Q4_K_M 量化时，不同上下文长度（2K / 4K / 8K）对 KV Cache 与内存的影响：")
+    header_b = (
+        f"{'模型':<5} | {'权重(GB)':>8} | {'KV@2K':>8} | {'KV@4K':>8} | "
+        f"{'KV@8K':>8} | {'总内存@8K':>10} | {'8GB机@8K':<8}"
+    )
+    print(header_b)
+    print("-" * len(header_b))
+    for spec in models:
+        weight_gb = spec.params_b * (4.8 / 8.0)
+        kvs = [estimate_kv_cache_gb(spec, n_ctx=c) for c in contexts]
+        total_8k = weight_gb + kvs[-1] + runtime_overhead_gb
+        print(
+            f"{spec.name:<5} | {weight_gb:>8.2f} | {kvs[0]:>7.3f}G | {kvs[1]:>7.3f}G | "
+            f"{kvs[2]:>7.3f}G | {total_8k:>9.2f}G | {fit_label(total_8k, ram_8gb_budget):<8}"
+        )
+
+    print(
+        "\n结论：对于主流 8GB～12GB Android 手机，1.5B～3B + Q4_K_M + n_ctx=2048~4096 "
+        "是兼顾内存安全（防 LMK）与流畅解码（25～55 Tokens/s 理论上限）的黄金甜点区间。\n"
+    )
+
+
+# ============================================================================
+# Section 4: 知识蒸馏极简可运行演示（纯硬标签 vs 软标签 KL 蒸馏）
+# ============================================================================
+def make_structured_dataset(
+    n_samples: int, seed: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """构造 4 分类结构化合成数据：
+    - 类 0 与 类 1 特征分布较近（同属“大类 A”）
+    - 类 2 与 类 3 特征分布较近（同属“大类 B”）
+    因此 Teacher 的软标签里包含丰富的类间相似“暗知识”。
+    """
+    gen = torch.Generator().manual_seed(seed)
+    in_dim = 16
+    # 4 个类中心（类 0/1 共享前 8 维方向，类 2/3 共享前 8 维相反方向）
+    base_a = torch.tensor([1.0, -0.8, 0.9, -0.7, 0.6, -0.5, 0.8, -0.9])
+    sub_diff = torch.tensor([0.7, 0.6, -0.7, 0.5, -0.6, 0.7, -0.5, 0.6])
+    centers = torch.stack(
+        [
+            torch.cat([base_a, sub_diff]),
+            torch.cat([base_a, -sub_diff]),
+            torch.cat([-base_a, sub_diff]),
+            torch.cat([-base_a, -sub_diff]),
+        ]
+    )
+
+    y = torch.randint(0, 4, (n_samples,), generator=gen)
+    noise = torch.randn((n_samples, in_dim), generator=gen) * 1.45
+    x = centers[y] + noise
+    return x, y
+
+
+class SimpleMLP(nn.Module):
+    def __init__(self, in_dim: int, hidden_dim: int, num_classes: int) -> None:
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(in_dim, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, num_classes),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net(x)
+
+
+@torch.no_grad()
+def evaluate_model(
+    model: nn.Module, x: torch.Tensor, y: torch.Tensor
+) -> tuple[float, float]:
+    model.eval()
+    logits = model(x)
+    loss = F.cross_entropy(logits, y).item()
+    acc = (logits.argmax(dim=-1) == y).float().mean().item()
+    return loss, acc
+
+
+def run_section_4(device: torch.device) -> None:
+    print("=" * 78)
+    print("Section 4：知识蒸馏极简演示（纯硬标签训练 vs 硬标签 + 教师软标签 KL 蒸馏）")
+    print("=" * 78)
+
+    torch.manual_seed(42)
+
+    # Teacher 拥有较充足的训练数据；Student 只能在稀缺小数据集上学习
+    x_teacher, y_teacher = make_structured_dataset(n_samples=1600, seed=100)
+    x_student, y_student = make_structured_dataset(n_samples=120, seed=200)
+    x_val, y_val = make_structured_dataset(n_samples=1000, seed=300)
+
+    x_teacher, y_teacher = x_teacher.to(device), y_teacher.to(device)
+    x_student, y_student = x_student.to(device), y_student.to(device)
+    x_val, y_val = x_val.to(device), y_val.to(device)
+
+    # 1. 训练较大的教师模型（hidden=128）
+    teacher = SimpleMLP(in_dim=16, hidden_dim=128, num_classes=4).to(device)
+    opt_t = torch.optim.Adam(teacher.parameters(), lr=5e-3, weight_decay=1e-4)
+    for _ in range(120):
+        teacher.train()
+        opt_t.zero_grad()
+        loss = F.cross_entropy(teacher(x_teacher), y_teacher)
+        loss.backward()
+        opt_t.step()
+    teacher.eval()
+    t_val_loss, t_val_acc = evaluate_model(teacher, x_val, y_val)
+
+    # 2. 构造两个完全相同初始化的极小学生模型（hidden=12）
+    student_hard = SimpleMLP(in_dim=16, hidden_dim=12, num_classes=4).to(device)
+    student_kd = copy.deepcopy(student_hard)
+
+    # 2A. 纯硬标签训练
+    opt_hard = torch.optim.Adam(student_hard.parameters(), lr=8e-3)
+    for _ in range(180):
+        student_hard.train()
+        opt_hard.zero_grad()
+        loss = F.cross_entropy(student_hard(x_student), y_student)
+        loss.backward()
+        opt_hard.step()
+
+    # 2B. 知识蒸馏训练：软标签 KL (带 T^2 缩放) + 硬标签 CE
+    temperature = 3.0
+    alpha = 0.7
+    with torch.no_grad():
+        teacher_logits_on_student = teacher(x_student)
+
+    opt_kd = torch.optim.Adam(student_kd.parameters(), lr=8e-3)
+    for _ in range(180):
+        student_kd.train()
+        opt_kd.zero_grad()
+        s_logits = student_kd(x_student)
+        log_p_s = F.log_softmax(s_logits / temperature, dim=-1)
+        p_t = F.softmax(teacher_logits_on_student / temperature, dim=-1)
+        kd_loss = F.kl_div(log_p_s, p_t, reduction="batchmean") * (temperature ** 2)
+        ce_loss = F.cross_entropy(s_logits, y_student)
+        loss = alpha * kd_loss + (1.0 - alpha) * ce_loss
+        loss.backward()
+        opt_kd.step()
+
+    hard_loss, hard_acc = evaluate_model(student_hard, x_val, y_val)
+    kd_loss_val, kd_acc = evaluate_model(student_kd, x_val, y_val)
+
+    t_params = sum(p.numel() for p in teacher.parameters())
+    s_params = sum(p.numel() for p in student_hard.parameters())
+
+    print(f"\n模型参数量对比：Teacher = {t_params:,} | Student = {s_params:,}（压缩 {t_params / s_params:.1f}x）")
+    print(f"蒸馏超参：Temperature T = {temperature} | alpha = {alpha} | Student 仅用 {len(x_student)} 条样本\n")
+    print(f"{'模型':<32} | {'验证集 Loss':>11} | {'验证集 Acc':>10}")
+    print("-" * 60)
+    print(f"{'Teacher (大教师模型)':<32} | {t_val_loss:>11.4f} | {t_val_acc * 100:>9.2f}%")
+    print(f"{'Student (纯硬标签训练)':<32} | {hard_loss:>11.4f} | {hard_acc * 100:>9.2f}%")
+    print(f"{'Student (硬标签 + 软标签 KL 蒸馏)':<32} | {kd_loss_val:>11.4f} | {kd_acc * 100:>9.2f}%")
+
+    print(
+        "\n结论：在同样稀缺的 120 条样本和完全相同的极小网络容量下，借助 Teacher 软标签里的"
+        "类间相似“暗知识”，蒸馏后的 Student 泛化更稳、验证集 Loss 更低且准确率更接近 Teacher！\n"
+    )
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Phase 5 端侧大模型量化、资源估算与知识蒸馏演示"
+    )
+    parser.add_argument(
+        "--section",
+        type=str,
+        default="all",
+        choices=["1", "2", "3", "4", "all"],
+        help="选择要运行的演示模块（1..4 或 all）",
+    )
+    parser.add_argument(
+        "--cpu",
+        action="store_true",
+        help="强制使用 CPU 运行（方便在公司 Codespaces 或对比设备时使用）",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    device = get_device(force_cpu=args.cpu)
+    print(f"Phase 5 Demo running on device={device} (section={args.section})\n")
+
+    if args.section in ("1", "all"):
+        run_section_1(device)
+    if args.section in ("2", "all"):
+        run_section_2(device)
+    if args.section in ("3", "all"):
+        run_section_3()
+    if args.section in ("4", "all"):
+        run_section_4(device)
+
+
+if __name__ == "__main__":
+    main()

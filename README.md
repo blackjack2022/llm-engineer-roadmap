@@ -56,6 +56,12 @@
 
 - **公司电脑（Codespaces）+ 家里 Windows（WSL2 + RTX 5060 Ti 16GB）无缝衔接指南**：[docs/workflow-setup.md](docs/workflow-setup.md)
 - **第一性原理 + 费曼学习法概念体系与验收规划**：[docs/feynman-study-plan.md](docs/feynman-study-plan.md)
+- **Agent 教学与协作强制铁律**：[AGENTS.md](AGENTS.md)
 - **费曼学习卡片目录与模板**：[notes/feynman/README.md](notes/feynman/README.md)
-- **Phase 1 实战代码入口**：[phase1/README.md](phase1/README.md)
+- **各阶段第一性原理教程与实战入口**：
+  - [Phase 1：地基概念、PyTorch 基础与训练闭环](phase1/README.md)
+  - [Phase 2：Transformer 拆解、现代 LLM 组件与手写 GPT](phase2/README.md)
+  - [Phase 3：开源大模型 SFT / LoRA 微调、数据工程与 vLLM 评测](phase3/README.md)
+  - [Phase 4：后训练对齐（DPO / GRPO）与显存 / 分布式训练](phase4/README.md)
+  - [Phase 5：端侧大模型蒸馏、量化与 Android 真机部署](phase5/README.md)
 

@@ -1,0 +1,135 @@
+# Phase 2 实战工作区：吃透 Transformer 与手写 GPT
+
+对应学习计划：[phases/phase2-transformer-nanogpt.md](../phases/phase2-transformer-nanogpt.md) ｜ 学习方法：[docs/feynman-study-plan.md](../docs/feynman-study-plan.md)
+
+> **本阶段核心目标**：把现代大语言模型（GPT / Llama 3 / Qwen / DeepSeek）的每一块积木彻底拆开，用大白话和具体数字搞懂“为什么发明它”，亲手写出带 **GQA + RoPE + RMSNorm + SwiGLU + KV Cache** 的微型 GPT，并从零训练到收敛。
+
+---
+
+## 文件说明
+
+| 文件 | 对应步骤 / 任务 | 运行 / 阅读方式 |
+| :--- | :--- | :--- |
+| `00_mental_model.md` | **Step 1**：Phase 2 第一性原理概念总骨架（10 站完整因果链） | 先精读，边读边用小数字手算 |
+| `00_components_demo.py` | **Step 2**：5 大核心组件分段可运行演示（BPE / Attention / RoPE+RMSNorm+SwiGLU / GQA+KV Cache / Next-Token Loss） | `uv run python phase2/00_components_demo.py --section 1`（1~5 或 `all`） |
+| `01_attention_exercises.py` | **Step 3**：4 道渐进手写算子练习（SDPA / RMSNorm / RoPE / GQA+KV Cache，带自动单元测试） | `uv run python phase2/01_attention_exercises.py` |
+| `02_mini_gpt.py` | **Step 4 & 5**：完整微型 GPT 预训练与文本采样脚本（支持 `classic` vs `modern` 架构一键消融） | 见下方 CPU / GPU 与破坏性实验命令 |
+
+> 所有脚本均**零外部下载**（仅依赖 Python 标准库 + PyTorch + NumPy），自动适配公司 Codespaces CPU 与家里 WSL2 RTX 5060 Ti GPU。
+
+---
+
+## 推荐渐进学习路线（Step 0 → Step 5）
+
+### Step 0：环境自检
+复用 Phase 1 的环境检查脚本，确认当前设备（Codespaces CPU 或家里 RTX 5060 Ti `sm_120` CUDA）正常：
+```bash
+uv run python phase1/check_env.py
+```
+
+### Step 1：吃透第一性原理概念总骨架
+先不要急着敲代码。按顺序精读 [00_mental_model.md](00_mental_model.md)，沿着这条因果链把 10 块积木一块一块串起来：
+
+```text
+Mean Pooling / RNN 死穴
+  → Self-Attention (Q/K/V)
+  → 为什么要除以 sqrt(d_k)
+  → Causal Mask（因果掩码）
+  → Multi-Head Attention (MHA)
+  → KV Cache 与显存爆炸 → MQA / GQA
+  → 绝对位置编码 → RoPE（旋转位置编码）
+  → Residual + Pre-Norm/RMSNorm + SwiGLU
+  → BPE 分词器
+  → Prefill (Compute-bound) vs Decode (Memory-bound) + Perplexity
+```
+
+### Step 2：按模块运行 5 大组件演示
+每读完 `00_mental_model.md` 里的对应章节，就立刻跑对应的 `--section`，亲眼看到张量数值、方差变化、显存对比与耗时差距：
+```bash
+# 按模块分段运行（推荐：读一章、跑一章）
+uv run python phase2/00_components_demo.py --section 1   # 极简 BPE 分词器 + 中英文 Token 消耗对比
+uv run python phase2/00_components_demo.py --section 2   # Scaled Dot-Product Attention + 缩放方差对比 + Causal Mask
+uv run python phase2/00_components_demo.py --section 3   # RoPE 相对位置不变性 + RMSNorm + SwiGLU 门控
+uv run python phase2/00_components_demo.py --section 4   # GQA vs MHA 显存对比 + KV Cache 增量推理一致性与提速
+uv run python phase2/00_components_demo.py --section 5   # 1 层迷你 GPT 的 Next-Token Prediction 错位对齐与 Loss
+
+# 或一次性跑完 5 个模块（加 --cpu 可强制在 CPU 上跑）
+uv run python phase2/00_components_demo.py --section all
+```
+
+### Step 3：手撕 4 大核心算子
+看懂演示里的 Shape 变换和数值后，打开 [01_attention_exercises.py](01_attention_exercises.py)，依次补全 4 个函数的 `TODO`，每写完一个就运行校验，目标达成 `4/4 已通过`：
+1. `scaled_dot_product_attention(q, k, v, causal=True)`
+2. `rms_norm(x, weight, eps=1e-6)`
+3. `apply_rope(x, cos, sin)`
+4. `gqa_attention_with_kv_cache(q, k, v, past_kv=None, causal=True)`
+
+```bash
+uv run python phase2/01_attention_exercises.py
+```
+
+### Step 4：从零预训练微型 GPT 与架构消融
+先在公司 CPU 上用 `--fast-dev-run` 几秒跑通整条流水线，回家再在 RTX 5060 Ti 上做 `classic`（2017 原始 Transformer 风格）vs `modern`（Llama 3 / Qwen 风格）的同条件对比：
+```bash
+# 公司 Codespaces CPU 快速冒烟（约几秒完成 20 步）
+uv run python phase2/02_mini_gpt.py --arch modern --fast-dev-run
+
+# 家里 GPU 完整消融对比（固定相同随机种子与步数）
+uv run python phase2/02_mini_gpt.py --arch classic --max-steps 600 --seed 42
+uv run python phase2/02_mini_gpt.py --arch modern  --max-steps 600 --seed 42
+```
+
+### Step 5：破坏性实验（Break-it Tests）与费曼验收
+先在脑子里预测“改坏后会发生什么”，再动手运行验证：
+
+1. **实验 A（关闭因果掩码：信息泄漏）**：
+   - 运行 `uv run python phase2/02_mini_gpt.py --arch modern --max-steps 200 --no-causal-mask`
+   - **预测与观察**：训练时模型直接“偷看”了未来答案，Loss 会离奇地暴跌到接近 `0`，但真到自回归生成文本时却胡言乱语。
+2. **实验 B（去掉 $\sqrt{d_k}$ 缩放：Softmax 饱和坍缩）**：
+   - 查看 `00_components_demo.py --section 2` 中大维度（`d_k=512`）缩放前后的对比，或尝试在自己的 `01_attention_exercises.py` 里临时删掉 `/ math.sqrt(d_k)`，观察注意力权重退化成极端 `0 / 1` 尖峰。
+3. **实验 C（温度 `temperature` 极端值对比）**：
+   - 对比 `--temperature 0.0`（贪心解码，确定性高但容易死循环重复）、`--temperature 0.8`（平衡流畅与多样性）与 `--temperature 2.5`（分布被抹平，胡言乱语）：
+     ```bash
+     uv run python phase2/02_mini_gpt.py --arch modern --max-steps 300 --temperature 0.0
+     uv run python phase2/02_mini_gpt.py --arch modern --max-steps 300 --temperature 0.8
+     uv run python phase2/02_mini_gpt.py --arch modern --max-steps 300 --temperature 2.5
+     ```
+4. **实验 D（KV Cache 缓存了错误维度或忘拼历史）**：
+   - 在 `01_attention_exercises.py` 练习 4 中，观察如果不把 `past_k / past_v` 沿 `dim=2` 拼接、或错把扩展后的 `H_q` 存进 `present_kv`，单元测试会立即抓出数值偏差或显存冗余。
+
+---
+
+## 上班 / 下班日常运行速查
+
+### 上班在公司（GitHub Codespaces · CPU）
+```bash
+uv run python phase1/check_env.py
+uv run python phase2/00_components_demo.py --section 1 --cpu   # 按需切换 1~5
+uv run python phase2/01_attention_exercises.py --cpu
+uv run python phase2/02_mini_gpt.py --arch classic --fast-dev-run --cpu
+uv run python phase2/02_mini_gpt.py --arch modern  --fast-dev-run --cpu
+```
+
+### 下班在家里（WSL2 · RTX 5060 Ti 16GB）
+```bash
+git pull
+uv run python phase1/check_env.py
+uv run python phase2/00_components_demo.py --section all
+uv run python phase2/01_attention_exercises.py
+# 架构消融对比（内置语料）
+uv run python phase2/02_mini_gpt.py --arch classic --max-steps 600 --seed 42
+uv run python phase2/02_mini_gpt.py --arch modern  --max-steps 600 --seed 42
+# 也支持加载你自己的外部文本文件（如微型中文小说或 Shakespeare 文本）
+uv run python phase2/02_mini_gpt.py --arch modern --text-file data/my_corpus.txt --max-steps 1000
+```
+
+---
+
+## Phase 2 费曼验收标准
+
+全部打勾即可进入 Phase 3：
+- [ ] **费曼口述 1**：不用公式，用大白话讲清 Q / K / V 分别是什么、为什么要除以 $\sqrt{d_k}$、以及为什么必须加下三角 Causal Mask。
+- [ ] **费曼口述 2**：能给后端/Android 同事讲明白 **Prefill** 和 **Decode** 的本质区别、为什么 Decode 是 **Memory-bound（访存受限）**，以及 **GQA** 如何帮长上下文省下 KV Cache 显存。
+- [ ] **费曼口述 3**：能解释为什么现代 LLM 放弃绝对位置编码改用 **RoPE**、放弃 LayerNorm 改用 **RMSNorm**、并用 **SwiGLU** 替代普通激活层。
+- [ ] **代码实操 1**：不查资料完成 [01_attention_exercises.py](01_attention_exercises.py) 全部 4 道题（`4/4 已通过`）。
+- [ ] **代码实操 2**：在 [02_mini_gpt.py](02_mini_gpt.py) 中成功训练收敛 `classic` 与 `modern` 两种微型 GPT，并记录相同步数下的 `val_loss`、困惑度（Perplexity）与吞吐速度（`tok/s`）。
