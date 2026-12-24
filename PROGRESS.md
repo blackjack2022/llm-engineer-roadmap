@@ -6,9 +6,9 @@
 
 ## 当前断点（Hand-off，每次结束前花 2 分钟更新并 `git push`）
 
-- **当前阶段**：Phase 1 - 环境初始化与张量思维练习
-- **刚刚完成**：配置好 GitHub Codespaces (CPU) + 家里 WSL2 RTX 5060 Ti (`cu128`) 双端无缝脚手架
-- **下次第一步**：运行 `uv run python phase1/check_env.py` 验证环境，然后完成 `phase1/01_tensor_exercises.py` 中的 3 个张量练习
+- **当前阶段**：Phase 1 - 地基概念体系、PyTorch API 基础与渐进式实战
+- **刚刚完成**：搭建完成双端无缝脚手架、`AGENTS.md` 教学铁律与 Step 0～Step 7 完整零断层教程
+- **下次第一步**：按 `phase1/README.md` 顺序，先通读 `phase1/00_mental_model.md` → 分段运行 `00_data_and_math_demo.py` 与 `00_pytorch_basics_demo.py` → 从 6 道微操 `01a_micro_drills.py` 开始动手
 - **运行环境 / 数据位置**：Codespaces (CPU) / 家里 WSL2 (RTX 5060 Ti 16GB)
 
 ---
