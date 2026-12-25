@@ -1,6 +1,6 @@
 # Phase 2 第一性原理概念总骨架：从零看透 Transformer 与现代 GPT
 
-> **阅读建议**：不要把本文当“数学字典”背诵。请按顺序一站一站往下读，每一站都是为了解决上一站撞上的死胡同。读完对应章节后，立刻去跑 `phase2/00_components_demo.py --section 1..5`，亲眼看到数字和形状怎么变。
+> **阅读建议**：不要把本文当“数学字典”背诵。请按顺序一站一站往下读，每一站都是为了解决上一站撞上的死胡同。读完对应章节后，立刻按 **“看 1 节演示 → 写 1 节算子 → 跑 1 节校验（1:1 闭环）”** 顺序运行 `phase2/00_components_demo.py --section K` 与 `phase2/01_attention_exercises.py --section K`，亲手把直觉变成代码肌肉记忆。
 
 ---
 
@@ -101,6 +101,8 @@ GPT 这类**自回归语言模型（Autoregressive / Causal Language Model）**�
 - 标准答案 `targets   = seq[:, 1:]`  → `[20, 30, 40, 50]`
 - 位置 0 输入 `10` 预测 `20`，位置 1 输入 `10, 20` 预测 `30`……一次前向传播同时产生 $T-1$ 份**监督信号**（用来对照纠错的“标准答案”）！
 
+> **本节 1:1 实战闭环（Section 2）**：先运行 `uv run python phase2/00_components_demo.py --section 2` 观察缩放打分与因果掩码，再立刻完成 `phase2/01_attention_exercises.py` 中的 `scaled_dot_product_attention` 并运行 `uv run python phase2/01_attention_exercises.py --section 2`。
+
 ---
 
 ## 第 5 站：多头注意力（MHA，Multi-Head Attention）
@@ -148,6 +150,8 @@ GPT 这类**自回归语言模型（Autoregressive / Causal Language Model）**�
    - **MHA**：32 个业务线程，每个线程各自维护一份私有大缓存（极占内存）；
    - **MQA**：32 个线程全挤在 1 个全局单例缓存上（太省内存但表达/粒度不够）；
    - **GQA**：按业务线分成 8 个组，每组 4 个线程共享 1 份组内缓存（内存与性能的最优平衡）。
+
+> **本节 1:1 实战闭环（Section 4）**：先运行 `uv run python phase2/00_components_demo.py --section 4` 对比显存账本与 KV Cache 提速，再立刻完成 `phase2/01_attention_exercises.py` 中的 `gqa_attention_with_kv_cache` 并运行 `uv run python phase2/01_attention_exercises.py --section 4`。
 
 ---
 
@@ -206,6 +210,8 @@ $$\begin{pmatrix} x'_{2i} \\ x'_{2i+1} \end{pmatrix} = \begin{pmatrix} \cos\phi 
    $$\text{SwiGLU}(x) = W_{\text{down}}\big(\text{SiLU}(W_{\text{gate}} x) \odot (W_{\text{up}} x)\big), \qquad \text{SiLU}(z) = z \cdot \sigma(z)$$
    其中 $\sigma(z)$（Sigmoid）会把任意实数压成 `(0, 1)` 之间的“阀门开度百分比”。
 
+> **本节 1:1 实战闭环（Section 3）**：先运行 `uv run python phase2/00_components_demo.py --section 3` 验证 RoPE 相对位置不变性、RMSNorm 与 SwiGLU，再立刻完成 `phase2/01_attention_exercises.py` 中的 `rms_norm`、`apply_rope`、`swiglu_ffn` 并运行 `uv run python phase2/01_attention_exercises.py --section 3`。
+
 ---
 
 ## 第 9 站：文字怎么变成数字？BPE（Byte-Pair Encoding）分词器
@@ -225,6 +231,8 @@ $$\begin{pmatrix} x'_{2i} \\ x'_{2i+1} \end{pmatrix} = \begin{pmatrix} \cos\phi 
    UTF-8 编码下，1 个英文字母只占 `1` 字节，而 1 个常用汉字占 `3` 字节。如果 BPE 词表主要在英文语料上训练，中文字符对很少被合并，1 个汉字往往会被拆成 2～3 个字节 token！这直接导致同样字数的中文比英文消耗更多上下文窗口和 API 费用（现代多语言模型如 Qwen、DeepSeek 通过扩大中文语料占比和词表大小解决了这一问题）。
 2. **词表大小（`vocab_size`）如何影响显存与参数量？**
    模型最底层的 **Embedding 查表矩阵**（按整数 ID 查出对应词向量）和顶层的输出分类头 **`lm_head`**（把隐藏向量变回词表里每个词的原始打分）形状都是 `(vocab_size, d_model)`。例如当 `d_model = 4096` 时，`vocab_size` 从 `32,000` 扩到 `152,000`（如 Qwen），仅 Embedding 一张表就从 `1.3 亿` 参数涨到 `6.2 亿` 参数！
+
+> **本节 1:1 实战闭环（Section 1）**：先运行 `uv run python phase2/00_components_demo.py --section 1` 观察 BPE 字节对合并与中英文消耗对比，再立刻完成 `phase2/01_attention_exercises.py` 中的 `bpe_count_and_merge_once` 并运行 `uv run python phase2/01_attention_exercises.py --section 1`。
 
 ---
 
@@ -252,6 +260,8 @@ $$\begin{pmatrix} x'_{2i} \\ x'_{2i+1} \end{pmatrix} = \begin{pmatrix} \cos\phi 
    它的物理直觉极其好懂：**模型在预测下一个词时，平均在多少个等概率候选词之间犹豫不决。**
    - 刚随机初始化的模型（假设词表大小 `V = 100`）：猜每个词概率都是 `1/100`，`Loss = ln(100) ≈ 4.605`，`PPL = 100`（相当于 100 个词里完全瞎蒙）；
    - 训练收敛后如果 `Loss = 1.1`，`PPL ≈ 3.0`（相当于模型每次都能把范围精准缩小到 3 个靠谱候选词里选）。
+
+> **本节 1:1 实战闭环（Section 5）**：先运行 `uv run python phase2/00_components_demo.py --section 5` 观察错位对齐与初始 Loss 基线，再立刻完成 `phase2/01_attention_exercises.py` 中的 `compute_next_token_loss` 并运行 `uv run python phase2/01_attention_exercises.py --section 5`。
 
 ---
 
@@ -289,12 +299,29 @@ flowchart TD
 
 ---
 
-## 下一步行动
-概念骨架已经搭好！现在立刻去终端逐段运行配套演示脚本，亲眼验证每一站的直觉：
+## 下一步行动：学 1 节 → 练 1 节（5 步 1:1 闭环）
+概念骨架已经搭好！不要一口气看完 5 个演示再回头背代码，严格按每小节 **“跑演示 → 写对应函数 → 跑单节校验”** 逐关推进（详细函数对照表见 [README.md](README.md)）：
 ```bash
+# Section 1：BPE 分词 -> 补全 bpe_count_and_merge_once
 uv run python phase2/00_components_demo.py --section 1
+uv run python phase2/01_attention_exercises.py --section 1
+
+# Section 2：Scaled Dot-Product Attention -> 补全 scaled_dot_product_attention
 uv run python phase2/00_components_demo.py --section 2
+uv run python phase2/01_attention_exercises.py --section 2
+
+# Section 3：RoPE + RMSNorm + SwiGLU -> 补全 rms_norm / apply_rope / swiglu_ffn
 uv run python phase2/00_components_demo.py --section 3
+uv run python phase2/01_attention_exercises.py --section 3
+
+# Section 4：GQA + KV Cache -> 补全 gqa_attention_with_kv_cache
 uv run python phase2/00_components_demo.py --section 4
+uv run python phase2/01_attention_exercises.py --section 4
+
+# Section 5：Next-Token Prediction 错位 Loss -> 补全 compute_next_token_loss
 uv run python phase2/00_components_demo.py --section 5
+uv run python phase2/01_attention_exercises.py --section 5
+
+# 全量 7 题总验收（目标：7/7 已通过）
+uv run python phase2/01_attention_exercises.py --section all
 ```

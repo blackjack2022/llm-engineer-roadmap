@@ -1,7 +1,7 @@
 # Phase 3 第一性原理概念总骨架：从“只会接龙”到“可控交付”
 
 > **阅读指南**：本手册严格遵循 `AGENTS.md` 铁律——**零未定义术语**。每一个新概念都会先用“发明四问”（原始问题 → 笨办法为什么不行 → 核心解法 → Android/系统工程类比）讲透，再落到公式和代码。
-> 建议每读完 1～2 节，就去跑一次 `phase3/00_sft_lora_demo.py` 中对应的 `--section`，亲眼看数值变化。
+> 强烈建议采用 **“学完 1 小节 → 跑 1 节演示 → 立刻练 1 节手写（1:1 闭环）”** 节奏：每读完对应积木，立刻按文中的成对命令先运行 `phase3/00_sft_lora_demo.py --section K`，再完成 `phase3/01_sft_exercises.py --section K` 自动判题，杜绝“只看不练”。
 
 ---
 
@@ -74,6 +74,10 @@
 - **工程类比**：  
   就像阅卷老师批改主观题：**题干（Prompt）必须印在卷子上让你读懂题意，但打分（Loss）只批改“答题区（Assistant）”，绝不因为你没背出题干而扣分。**
 
+> **👉 [积木 1 完 · 立刻动手闭环（Section 1）]**  
+> 先跑演示看逐位置 Loss 与梯度：`uv run python phase3/00_sft_lora_demo.py --section 1 --cpu`  
+> 再立刻手写并验收 `build_prompt_masked_labels`：`uv run python phase3/01_sft_exercises.py --section 1 --cpu`
+
 ---
 
 ## 积木 2：16GB 显存训不动 7B 全参怎么办？—— LoRA 低秩旁路
@@ -129,6 +133,10 @@
 - 在上线部署前，提前离线算好新矩阵 $W_{\text{merged}} = W + \frac{\alpha}{r} B A$，直接覆盖原来的 $W$ 并扔掉 $A, B$。
 - 部署后，推理引擎跑的依然是原来那套矩阵乘法，**不多算一次乘法、不多占一字节显存、延迟增加精确为 0**！
 - **工程类比**：开发期用“补丁插件”快速迭代，上线发版前把补丁直接合入主干分支编译成一个干净的 Release 包。
+
+> **👉 [积木 2 完 · 立刻动手闭环（Section 2）]**  
+> 先跑演示看 `B=0` 零步恒等、参数占比 <5% 与 Merge 零误差：`uv run python phase3/00_sft_lora_demo.py --section 2 --cpu`  
+> 再立刻手写并验收 `LoRALinear`：`uv run python phase3/01_sft_exercises.py --section 2 --cpu`
 
 ---
 
@@ -186,6 +194,7 @@
   把学习率调到极小，或者只训 10 步就停。结果新任务根本学不会（欠拟合）。
 - **核心解法是什么？**  
   **Replay（数据回放/通用数据混比）**：在你的垂类训练集里，按一定比例（通常 **10%～20%**）混入高质量的通用对话/推理指令数据，让模型在学新本领的同时不断“复习旧课”，守住通用能力底线。
+  - **小学算术防踩坑（Replay 条数公式）**：假设清洗后有 $V = 80$ 条垂类样本，想让**混完后的总训练集**里 Replay 占 $r = 20\%$，绝不能直接算 `80 × 0.2 = 16` 条（混完一共 `80 + 16 = 96` 条，实际占比只有 `16 ÷ 96 ≈ 16.7%`）。必须列方程 $\frac{R}{V + R} = r$，移项得 $R = V \cdot \frac{r}{1 - r}$：代入得 `80 × 0.2 / (1 - 0.2) = 20` 条，混完共 100 条，Replay 恰好占 `20 / 100 = 20%`！
 - **工程类比**：  
   就像软件工程里的**回归测试集（Regression Test Suite）**——你开发新需求时，必须把老功能的测试用例也一起跑，防止修一个功能把整个 App 的基础功能改崩。
 
@@ -196,6 +205,10 @@
   让更强的闭源/旗舰模型（如 GPT-4o / Gemini / DeepSeek-R1）批量生成候选问答对（**合成数据**），但绝不直接入库！必须经过 **Rejection Sampling（拒绝采样）**：用确定性规则（JSON 语法解析、Schema 校验、代码编译器/单元测试）或打分模型把不合格的样本直接丢弃，只把通过质检的“优等生”留下来训练小模型。
 - **工程类比**：  
   这就是数据版的 **CI/CD 门禁**：自动生成 PR，只有通过编译、Lint 和单测的代码才允许合并进主干。
+
+> **👉 [积木 5 完 · 立刻动手闭环（Section 3）]**  
+> 先跑演示看清洗、精确/3-gram 模糊去重与 Replay 混比：`uv run python phase3/00_sft_lora_demo.py --section 3 --cpu`  
+> 再立刻手写并验收 `clean_and_dedup_samples` + `compute_replay_mix_count`：`uv run python phase3/01_sft_exercises.py --section 3 --cpu`
 
 ---
 
@@ -213,6 +226,10 @@
 ### 6.3 消融实验（Ablation Study）
 - **原始问题**：你同时改了数据量、学习率、LoRA 秩 `r` 和 Replay 比例，指标涨了 5%，但你根本不知道到底是哪一项起的作用。
 - **核心解法**：**控制变量法**。固定同一份严格隔离的评测集，每次只改**一个变量**并记录对比表格，形成可复现、可写进简历的硬核实验结论。
+
+> **👉 [积木 6 完 · 立刻动手闭环（Section 4）]**  
+> 先跑演示看 JSON 合法率、Exact Match 与 Bad Case 漏斗归因：`uv run python phase3/00_sft_lora_demo.py --section 4 --cpu`  
+> 再立刻手写并验收 `evaluate_json_predictions`：`uv run python phase3/01_sft_exercises.py --section 4 --cpu`
 
 ---
 
@@ -239,12 +256,26 @@
 
 ---
 
-## 下一步：动手跑代码验证直觉
+## 下一步：严格“学 1 节 → 练 1 节” 4 步 1:1 闭环
 
-不要停留在“好像看懂了”——立刻去运行配套脚本，用真实数据和数字把上面 7 块积木敲实：
+不要停留在“好像看懂了”——按下面成对命令逐节跑完演示并**立刻手写验收**，每过 1 节再推下 1 节（纯 CPU 环境可加 `--cpu`）：
 ```bash
-uv run python phase3/00_sft_lora_demo.py --section 1   # 验证 ChatML 与 Prompt Masking (-100)
-uv run python phase3/00_sft_lora_demo.py --section 2   # 验证 LoRA B=0 初始化、参数压缩与 Merge 零误差
-uv run python phase3/00_sft_lora_demo.py --section 3   # 验证清洗、模糊去重与 Replay 混比
-uv run python phase3/00_sft_lora_demo.py --section 4   # 验证 Jetpack Compose JSON 自动化评测与 Bad Case 归因
+# Section 1：ChatML 与 Prompt Masking (-100)
+uv run python phase3/00_sft_lora_demo.py --section 1 --cpu
+uv run python phase3/01_sft_exercises.py --section 1 --cpu
+
+# Section 2：LoRA B=0 初始化、参数压缩与 Merge 零误差
+uv run python phase3/00_sft_lora_demo.py --section 2 --cpu
+uv run python phase3/01_sft_exercises.py --section 2 --cpu
+
+# Section 3：清洗、3-gram Jaccard 模糊去重与 Replay 混比公式 r/(1-r)
+uv run python phase3/00_sft_lora_demo.py --section 3 --cpu
+uv run python phase3/01_sft_exercises.py --section 3 --cpu
+
+# Section 4：Jetpack Compose JSON 自动化评测与 Bad Case 归因
+uv run python phase3/00_sft_lora_demo.py --section 4 --cpu
+uv run python phase3/01_sft_exercises.py --section 4 --cpu
+
+# 全部 4 节过关后，运行一次全量总验收（目标：5/5 已通过）
+uv run python phase3/01_sft_exercises.py --cpu
 ```

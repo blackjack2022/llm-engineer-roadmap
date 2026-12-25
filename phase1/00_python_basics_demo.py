@@ -239,13 +239,13 @@ def main() -> None:
         help="选择运行的模块编号（1~5）或 all",
     )
     args = parser.parse_args()
-    if args.section == "all":
-        for sec_id in ("1", "2", "3", "4", "5"):
-            SECTIONS[sec_id]()
-    else:
-        SECTIONS[args.section]()
-
-    print("\n演示完成！建议接着做 6 道 1~3 行 Python 热身微操：`uv run python phase1/00_python_drills.py`")
+    keys = ("1", "2", "3", "4", "5") if args.section == "all" else (args.section,)
+    for sec_id in keys:
+        SECTIONS[sec_id]()
+        print(
+            f"\n👉 [模块 {sec_id} 看完啦！立刻动手校验] 完成 phase1/00_python_drills.py 的 Section {sec_id} 练习并运行：\n"
+            f"   uv run python phase1/00_python_drills.py --section {sec_id}"
+        )
 
 
 if __name__ == "__main__":

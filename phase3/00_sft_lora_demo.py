@@ -1,15 +1,18 @@
 """Phase 3 核心原理可运行演示脚本（零外部大模型下载，CPU 即可秒跑）。
 
-本脚本配套 `phase3/00_mental_model.md`，用最小可运行代码逐一验证 Phase 3 的 4 块核心积木：
+本脚本配套 `phase3/00_mental_model.md` 与 `phase3/01_sft_exercises.py`，严格按
+“学完 1 小节 → 立刻练 1 小节（1:1 闭环）” 逐一验证 Phase 3 的 4 块核心积木：
     --section 1 : ChatML 格式拼接与 Prompt Masking (-100) 逐 Token Loss 对比
     --section 2 : 从零手写 LoRALinear（B=0 零步恒等性 / 参数占比 <5% / Merge 零误差验证）
     --section 3 : 数据工程清洗流水线（乱码截断过滤 / 精确去重 / 3-gram Jaccard 模糊去重 / Replay 混比）
     --section 4 : 结构化输出自动化评测流水线（Jetpack Compose JSON 合法率 / 字段完整率 / Exact Match / Bad Case 归因）
 
-运行方式：
-    uv run python phase3/00_sft_lora_demo.py                 # 运行全部 4 个模块
-    uv run python phase3/00_sft_lora_demo.py --section 1     # 只运行模块 1
-    uv run python phase3/00_sft_lora_demo.py --section 2 --cpu
+推荐运行方式（每跑完 1 节，立刻执行终端末尾提示的 `--section K` 手写验收）：
+    uv run python phase3/00_sft_lora_demo.py --section 1 --cpu
+    uv run python phase3/01_sft_exercises.py --section 1 --cpu
+
+也可一次性运行全部 4 个演示模块：
+    uv run python phase3/00_sft_lora_demo.py
 """
 
 from __future__ import annotations
@@ -186,6 +189,10 @@ def run_section_1(device: torch.device) -> None:
     print(f"  Prompt 预测步最大梯度值（应精确为 0.0） : {prompt_grad_norm:.6f}")
     print(f"  Assistant 预测步最大梯度值（非零）      : {assistant_grad_norm:.6f}")
     print("  -> 结论：ignore_index=-100 让模型读完完整上文，但只对 Assistant 回复（含 <|im_end|>）算分和更新权重。")
+    print(
+        "\n👉 [本节完！立刻动手校验] 完成 phase3/01_sft_exercises.py 中的 Section 1 练习并运行："
+        "uv run python phase3/01_sft_exercises.py --section 1"
+    )
 
 
 # =============================================================================
@@ -355,6 +362,10 @@ def run_section_2(device: torch.device) -> None:
     print(f"  Merge 前 vs 纯 base_linear 推理最大误差 : {pure_base_diff:.8e}")
     assert merge_diff < 1e-4 and pure_base_diff < 1e-4, "Merge 前后输出差异过大！"
     print("  -> 结论：合并后可直接丢弃 A/B 旁路，上线推理实现 0 额外延迟、0 额外显存！")
+    print(
+        "\n👉 [本节完！立刻动手校验] 完成 phase3/01_sft_exercises.py 中的 Section 2 练习并运行："
+        "uv run python phase3/01_sft_exercises.py --section 2"
+    )
 
 
 # =============================================================================
@@ -553,6 +564,10 @@ def run_section_3() -> None:
     print(f"  混入通用 Replay: {len(selected_replay)} 条")
     print(f"  最终训练集总数 : {len(final_dataset)} 条 | 分布: {dict(domain_counts)}")
     print("  -> 结论：先去脏去重再按 80:20 混入通用 Replay，兼顾垂类上限与通用能力防遗忘。")
+    print(
+        "\n👉 [本节完！立刻动手校验] 完成 phase3/01_sft_exercises.py 中的 Section 3 练习并运行："
+        "uv run python phase3/01_sft_exercises.py --section 3"
+    )
 
 
 # =============================================================================
@@ -684,6 +699,10 @@ def run_section_4() -> None:
         print(f"       模型输出: {preview}")
 
     print("\n  -> 迭代建议：针对 T5（废话+代码块）可在 SFT 清洗阶段剔除 Markdown 包裹；针对 T4 缺字段可补充 Schema 约束样本。")
+    print(
+        "\n👉 [本节完！立刻动手校验] 完成 phase3/01_sft_exercises.py 中的 Section 4 练习并运行："
+        "uv run python phase3/01_sft_exercises.py --section 4"
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -717,7 +736,11 @@ def main() -> None:
     if args.section in ("4", "all"):
         run_section_4()
 
-    print("\n演示运行完毕！下一步请打开 phase3/01_sft_exercises.py 完成 4 道手写练习。")
+    if args.section == "all":
+        print(
+            "\n全部 4 节演示运行完毕！下一步请打开 phase3/01_sft_exercises.py，"
+            "按 --section 1..4 逐节完成全部 5 道手写练习并做全量验收。"
+        )
 
 
 if __name__ == "__main__":

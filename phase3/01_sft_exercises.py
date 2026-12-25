@@ -1,15 +1,22 @@
-"""Phase 3 核心手写练习：Prompt Masking、LoRALinear、数据清洗去重与 JSON 评测。
+"""Phase 3 核心手写练习：严格 1:1 配套 `00_sft_lora_demo.py` 的 Section 1～4（共 5 题）。
 
-前置建议：
-    动手前请先精读 `phase3/00_mental_model.md`，并运行完配套演示：
-        uv run python phase3/00_sft_lora_demo.py
+推荐学习节奏（学完 1 小节 → 立刻练 1 小节，杜绝只看不练）：
+    1. 精读 `phase3/00_mental_model.md` 对应积木；
+    2. 运行 `uv run python phase3/00_sft_lora_demo.py --section K` 看懂原理输出；
+    3. 立刻完成本文件对应的 Section K 练习，并用 `--section K` 单独判题验收：
+        uv run python phase3/01_sft_exercises.py --section 1        # 练习 1: build_prompt_masked_labels
+        uv run python phase3/01_sft_exercises.py --section 2        # 练习 2: LoRALinear
+        uv run python phase3/01_sft_exercises.py --section 3        # 练习 3a/3b: 数据清洗去重 + Replay 混比计算
+        uv run python phase3/01_sft_exercises.py --section 4        # 练习 4: evaluate_json_predictions
 
-直接运行本文件即可自动判题校验你的实现（目标：4/4 已通过）：
+全部完成后一键总验收（目标：5/5 已通过，支持 `--cpu` 在公司 Codespaces 秒跑）：
     uv run python phase3/01_sft_exercises.py
+    uv run python phase3/01_sft_exercises.py --cpu
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import math
@@ -22,7 +29,7 @@ import torch.nn.functional as F
 
 
 # =============================================================================
-# 练习 1：Prompt Masking（构造仅对 Assistant 回复算 Loss 的 labels）
+# Section 1 · 练习 1：Prompt Masking（构造仅对 Assistant 回复算 Loss 的 labels）
 # =============================================================================
 
 
@@ -61,7 +68,7 @@ def build_prompt_masked_labels(
 
 
 # =============================================================================
-# 练习 2：从零手写 LoRALinear（冻结基座 + 正确初始化 + Scaling + 幂等 Merge）
+# Section 2 · 练习 2：从零手写 LoRALinear（冻结基座 + 正确初始化 + Scaling + 幂等 Merge）
 # =============================================================================
 
 
@@ -110,7 +117,7 @@ class LoRALinear(nn.Module):
 
 
 # =============================================================================
-# 练习 3：数据清洗与精确/模糊去重
+# Section 3 · 练习 3a：数据清洗与精确/模糊去重
 # =============================================================================
 
 
@@ -119,7 +126,7 @@ def clean_and_dedup_samples(
     min_len: int = 5,
     jaccard_threshold: float = 0.8,
 ) -> list[dict[str, str]]:
-    """练习 3：对 SFT 样本列表执行质量过滤、精确去重与 3-gram Jaccard 模糊去重。
+    """练习 3a：对 SFT 样本列表执行质量过滤、精确去重与 3-gram Jaccard 模糊去重。
 
     为什么要三步连用？
         1) 长度过滤：空壳样本（如 `"{}"`）会教模型敷衍停机；
@@ -148,7 +155,44 @@ def clean_and_dedup_samples(
 
 
 # =============================================================================
-# 练习 4：结构化 JSON 预测自动评测与 Bad Case 归因
+# Section 3 · 练习 3b：通用 Replay 混比条数计算（防灾难性遗忘）
+# =============================================================================
+
+
+def compute_replay_mix_count(domain_count: int, replay_ratio: float) -> int:
+    """练习 3b：根据清洗后的垂类样本数与目标 Replay 占比，计算需要混入的通用样本条数。
+
+    为什么需要它？
+        痛点：只用垂类数据（如 Jetpack Compose JSON）微调，模型会得“灾难性遗忘”
+        （新任务变强，但通用聊天/推理能力明显下降）；因此需要混入一定比例的通用指令数据
+        （Replay，类比软件工程里的回归测试集），让模型边学新本领边复习旧课。
+        常见算错陷阱：假设手头有 V = 80 条垂类样本，想让混完后的**最终训练集**里 Replay 占 r = 20%：
+        - 错算 `80 * 0.2 = 16` 条 -> 混完共 96 条，Replay 实际只占 `16 / 96 ≈ 16.7%`（不够 20%）；
+        - 正算要求 `R / (V + R) = r`，移项得 `R = V * r / (1 - r)` -> `80 * 0.2 / 0.8 = 20` 条，
+          混完共 100 条，Replay 恰好占 `20 / 100 = 20.0%`！
+
+    输入：
+        domain_count: 清洗去重后的垂类样本条数 V（整数，须 `>= 0`）。
+        replay_ratio: 期望通用 Replay 在“最终混合训练集”中的占比 r（浮点数，须满足 `0.0 <= r < 1.0`）。
+
+    输出：
+        需要混入的通用 Replay 样本条数（`int`，按 `round(domain_count * replay_ratio / (1.0 - replay_ratio))` 四舍五入取整）。
+
+    边界校验：
+        - 若 `domain_count < 0`，抛出 `ValueError`。
+        - 若 `replay_ratio < 0.0` 或 `replay_ratio >= 1.0`（含 `NaN` 等非法值），抛出 `ValueError`
+          （`r < 0` 无意义；`r = 1.0` 时分母 `1 - r = 0` 会除零，且存在垂类样本时无法让 Replay 占 100%）。
+
+    提示：
+        先校验 `if domain_count < 0` 与 `if not (0.0 <= replay_ratio < 1.0)` 抛出 `ValueError`，
+        再返回 `int(round(domain_count * replay_ratio / (1.0 - replay_ratio)))`。
+    """
+    # TODO: 删除下方 NotImplementedError 并完成你的实现
+    raise NotImplementedError("请完成练习 3b: compute_replay_mix_count")
+
+
+# =============================================================================
+# Section 4 · 练习 4：结构化 JSON 预测自动评测与 Bad Case 归因
 # =============================================================================
 
 
@@ -286,6 +330,44 @@ def _check_clean_and_dedup(_device: torch.device) -> None:
     assert cleaned[1]["output"] == records[4]["output"], "第 2 条保留样本应为垂直布局容器"
 
 
+def _check_replay_mix_count(_device: torch.device) -> None:
+    # 1. 核心公式 R = round(V * r / (1 - r)) 校验（特意挑选能抓出“错算 V * r”陷阱的数值）
+    cases = [
+        (80, 0.20, 20),    # 20 / (80 + 20) = 20%（若错算 80 * 0.2 = 16，直接抓出）
+        (85, 0.15, 15),    # 15 / (85 + 15) = 15%（若错算 85 * 0.15 = 13，直接抓出）
+        (100, 0.50, 100),  # 100 / (100 + 100) = 50%
+        (100, 0.25, 33),   # 100 * 0.25 / 0.75 = 33.33 -> 33
+        (4, 0.20, 1),      # 与 00_sft_lora_demo.py Section 3 示例一致
+        (100, 0.0, 0),     # 0% Replay（纯垂类消融对照组）
+        (0, 0.20, 0),      # 垂类为空时无需混入
+    ]
+    for domain_count, replay_ratio, expected in cases:
+        got = compute_replay_mix_count(domain_count, replay_ratio)
+        assert isinstance(got, int) and not isinstance(got, bool), (
+            f"返回值应为 int，实际类型为 {type(got).__name__}"
+        )
+        assert got == expected, (
+            f"domain_count={domain_count}, replay_ratio={replay_ratio} 时"
+            f"期望 {expected}，实际 {got}（检查是否用了 r / (1 - r) 而非直接乘 r）"
+        )
+
+    # 2. 非法 replay_ratio 边界校验
+    for bad_ratio in (-0.1, -1.0, 1.0, 1.2):
+        try:
+            compute_replay_mix_count(100, bad_ratio)
+        except ValueError:
+            continue
+        raise AssertionError(f"非法 replay_ratio={bad_ratio} 时应抛出 ValueError")
+
+    # 3. 非法 domain_count 边界校验
+    try:
+        compute_replay_mix_count(-1, 0.2)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("非法 domain_count=-1 时应抛出 ValueError")
+
+
 def _check_evaluate_json(_device: torch.device) -> None:
     golds = [
         {"component": "Button", "text": "登录", "enabled": True},
@@ -311,17 +393,36 @@ def _check_evaluate_json(_device: torch.device) -> None:
     assert bad_types == expected_bad, f"bad_cases 归因错误：期望 {expected_bad}，实际 {bad_types}"
 
 
-def run_checks() -> None:
-    torch.manual_seed(42)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Running Phase 3 SFT/LoRA/Eval exercises on {device}...\n")
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Phase 3 SFT / LoRA / 数据工程 / 评测手写练习自动判题")
+    parser.add_argument(
+        "--section",
+        choices=["1", "2", "3", "4", "all"],
+        default="all",
+        help="只运行指定小节对应的自动判题（1~4），或运行全部（默认 all）",
+    )
+    parser.add_argument(
+        "--cpu",
+        action="store_true",
+        help="强制在 CPU 上运行判题（适合公司 Codespaces 或排障）",
+    )
+    return parser.parse_args()
 
-    checks = [
-        ("1. build_prompt_masked_labels", _check_prompt_masked_labels),
-        ("2. LoRALinear (init + forward + merge)", _check_lora_linear),
-        ("3. clean_and_dedup_samples", _check_clean_and_dedup),
-        ("4. evaluate_json_predictions", _check_evaluate_json),
+
+def run_checks(section: str = "all", force_cpu: bool = False) -> None:
+    torch.manual_seed(42)
+    device = torch.device("cpu") if force_cpu else torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    scope_label = "all (Section 1~4)" if section == "all" else f"Section {section}"
+    print(f"Running Phase 3 SFT/LoRA/Eval exercises [{scope_label}] on {device}...\n")
+
+    all_checks = [
+        ("1", "Section 1 · 1. build_prompt_masked_labels", _check_prompt_masked_labels),
+        ("2", "Section 2 · 2. LoRALinear (init + forward + merge)", _check_lora_linear),
+        ("3", "Section 3 · 3a. clean_and_dedup_samples", _check_clean_and_dedup),
+        ("3", "Section 3 · 3b. compute_replay_mix_count", _check_replay_mix_count),
+        ("4", "Section 4 · 4. evaluate_json_predictions", _check_evaluate_json),
     ]
+    checks = [(name, fn) for sec_id, name, fn in all_checks if section in (sec_id, "all")]
 
     passed = 0
     for name, fn in checks:
@@ -336,8 +437,18 @@ def run_checks() -> None:
 
     print(f"\n进度：{passed}/{len(checks)} 已通过")
     if passed == len(checks):
-        print("恭喜通关 Phase 3 全部原理手写练习！下一步请按 phase3/02_qwen_lora_recipe.md 上 5060 Ti 实战。")
+        if section == "all":
+            print("恭喜通关 Phase 3 全部原理手写练习（Section 1～4，共 5 题）！下一步请按 phase3/02_qwen_lora_recipe.md 上 5060 Ti 实战。")
+        elif section in ("1", "2", "3"):
+            next_sec = int(section) + 1
+            print(
+                f"🎉 Section {section} 练习全部通过！可以继续下一节演示："
+                f"uv run python phase3/00_sft_lora_demo.py --section {next_sec}"
+            )
+        else:
+            print("🎉 Section 4 练习通过！建议最后跑一次全量总验收：uv run python phase3/01_sft_exercises.py")
 
 
 if __name__ == "__main__":
-    run_checks()
+    cli_args = parse_args()
+    run_checks(section=cli_args.section, force_cpu=cli_args.cpu)

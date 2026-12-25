@@ -3,12 +3,13 @@
 特点：
 - 零外部大模型下载，仅依赖 PyTorch / NumPy / Python 标准库，公司 Codespaces 纯 CPU 上几秒内跑完。
 - 自动兼容 CUDA（家里 RTX 5060 Ti 16GB）与 CPU，也可加 `--cpu` 强制使用 CPU。
+- 严格采用“学完 1 小节 → 立刻练 1 小节” 1:1 闭环：每跑完 `--section K`，立刻完成 `phase4/01_alignment_exercises.py --section K`。
 
-运行示例：
-    uv run python phase4/00_alignment_and_memory_demo.py --section 1
-    uv run python phase4/00_alignment_and_memory_demo.py --section 2
-    uv run python phase4/00_alignment_and_memory_demo.py --section 3
-    uv run python phase4/00_alignment_and_memory_demo.py --section 4
+运行示例（推荐成对逐节推进）：
+    uv run python phase4/00_alignment_and_memory_demo.py --section 1   # 完事立刻跑 exercises --section 1
+    uv run python phase4/00_alignment_and_memory_demo.py --section 2   # 完事立刻跑 exercises --section 2
+    uv run python phase4/00_alignment_and_memory_demo.py --section 3   # 完事立刻跑 exercises --section 3
+    uv run python phase4/00_alignment_and_memory_demo.py --section 4   # 完事立刻跑 exercises --section 4
     uv run python phase4/00_alignment_and_memory_demo.py --section all --cpu
 """
 
@@ -96,6 +97,10 @@ def demo_section_1_dpo(device: torch.device) -> None:
         "   - beta=0.01 时，同样变化下 margin 只有 +0.06、Loss 仍高达 0.6636，模型被迫继续疯狂拉扯概率，\n"
         "     极易触发 KL 漂移导致胡言乱语！\n"
         "3. 场景 D（学反了）：margin 为负，Loss 暴涨，反向传播会产生大梯度把模型拽回正轨。"
+    )
+    print(
+        "\n👉 [本节完！立刻动手校验] 完成 phase4/01_alignment_exercises.py 中的 Section 1 练习并运行："
+        "uv run python phase4/01_alignment_exercises.py --section 1"
     )
 
 
@@ -230,6 +235,10 @@ def demo_section_2_grpo() -> None:
         "在漏洞规则下，“枚举爆破作弊”拿到了最高正优势 (+1.41)，GRPO 会把模型越训越流氓！\n"
         "而在严谨规则下，它直接得 0.00 分，彻底堵死刷分捷径。"
     )
+    print(
+        "\n👉 [本节完！立刻动手校验] 完成 phase4/01_alignment_exercises.py 中的 Section 2 练习并运行："
+        "uv run python phase4/01_alignment_exercises.py --section 2"
+    )
 
 
 # =============================================================================
@@ -329,6 +338,10 @@ def demo_section_3_memory_calculator() -> None:
         "   - 7B：必须用 QLoRA（静态仅 ~5.0GB），绝不能开全参（112GB）。\n"
         "   - 14B：QLoRA 静态约 9.9GB，配合 Gradient Checkpointing + Batch=1 勉强可跑，但推荐日常用 1.5B/3B。\n"
         "2. AutoDL 2 卡（2×24GB=48GB）：1.5B 全参用 ZeRO-2（13.5GB/卡）或 ZeRO-3（12.0GB/卡）轻松跑通！"
+    )
+    print(
+        "\n👉 [本节完！立刻动手校验] 完成 phase4/01_alignment_exercises.py 中的 Section 3 练习并运行："
+        "uv run python phase4/01_alignment_exercises.py --section 3"
     )
 
 
@@ -458,6 +471,10 @@ def demo_section_4_checkpointing(device: torch.device) -> None:
         )
     else:
         print("4. 提示：当前为 CPU 模式，回家在 RTX 5060 Ti 16GB 上直接跑本脚本，即可看到真实 CUDA 峰值显存对比！")
+    print(
+        "\n👉 [本节完！立刻动手校验] 完成 phase4/01_alignment_exercises.py 中的 Section 4 练习并运行："
+        "uv run python phase4/01_alignment_exercises.py --section 4"
+    )
 
 
 def parse_args() -> argparse.Namespace:
