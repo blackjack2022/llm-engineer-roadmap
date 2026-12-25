@@ -29,7 +29,8 @@
 
 ## 模块 1：Python 语法外壳与函数写法
 
-> 运行本节演示：`uv run python phase1/00_python_basics_demo.py --section 1`
+> 运行本节演示：`uv run python phase1/00_python_basics_demo.py --section 1`  
+> 本节立刻动手校验：`uv run python phase1/00_python_drills.py --section 1`
 
 ### 1.1 最基础的 Kotlin → Python 速查对照
 
@@ -73,7 +74,8 @@ log_metrics(1, train_loss=0.5, val_loss=0.6)  # extras={'train_loss': 0.5, 'val_
 
 ## 模块 2：四大内置容器、拆包与 `zip(*batch)`
 
-> 运行本节演示：`uv run python phase1/00_python_basics_demo.py --section 2`
+> 运行本节演示：`uv run python phase1/00_python_basics_demo.py --section 2`  
+> 本节立刻动手校验：`uv run python phase1/00_python_drills.py --section 2`
 
 ### 2.1 四大容器 1:1 映射 Kotlin
 
@@ -113,7 +115,8 @@ log_metrics(1, train_loss=0.5, val_loss=0.6)  # extras={'train_loss': 0.5, 'val_
 
 ## 模块 3：切片（Slicing）、多维索引 `...` 与方括号重载
 
-> 运行本节演示：`uv run python phase1/00_python_basics_demo.py --section 3`
+> 运行本节演示：`uv run python phase1/00_python_basics_demo.py --section 3`  
+> 本节立刻动手校验：`uv run python phase1/00_python_drills.py --section 3`
 
 这一块是你在 AI 代码里**每天都会写 20 遍**的绝对高频核心！
 
@@ -151,7 +154,8 @@ log_metrics(1, train_loss=0.5, val_loss=0.6)  # extras={'train_loss': 0.5, 'val_
 
 ## 模块 4：推导式、`enumerate`、`zip` 与 `lambda`
 
-> 运行本节演示：`uv run python phase1/00_python_basics_demo.py --section 4`
+> 运行本节演示：`uv run python phase1/00_python_basics_demo.py --section 4`  
+> 本节立刻动手校验：`uv run python phase1/00_python_drills.py --section 4`
 
 ### 4.1 列表推导式 & 字典推导式（最地道的 Python 写法）
 - **痛点**：写 4 行 `res = []; for x in items: if ...: res.append(...)` 既冗长又难一眼看清数据变换逻辑。
@@ -194,7 +198,8 @@ itos = {i: ch for i, ch in enumerate(chars)}   # {0: '<pad>', 1: '快', 2: '慢'
 
 ## 模块 5：类、魔术方法、`@dataclass`、`with`、装饰器与 4 大高频踩坑
 
-> 运行本节演示：`uv run python phase1/00_python_basics_demo.py --section 5`
+> 运行本节演示：`uv run python phase1/00_python_basics_demo.py --section 5`  
+> 本节立刻动手校验：`uv run python phase1/00_python_drills.py --section 5`
 
 ### 5.1 类与 `self`
 ```python

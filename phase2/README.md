@@ -17,8 +17,8 @@
 | 文件 | 对应步骤 / 任务 | 运行 / 阅读方式 |
 | :--- | :--- | :--- |
 | `00_mental_model.md` | **Step 1**：Phase 2 第一性原理概念总骨架（10 站完整因果链） | 先精读，边读边用小数字手算 |
-| `00_components_demo.py` | **Step 2**：5 大核心组件分段可运行演示（BPE 字节对分词 / 自注意力 / RoPE+RMSNorm+SwiGLU / GQA+KV Cache / 下一个词预测误差 Loss） | `uv run python phase2/00_components_demo.py --section 1`（1~5 或 `all`） |
-| `01_attention_exercises.py` | **Step 3**：4 道渐进手写算子练习（缩放点积注意力 SDPA / RMSNorm / RoPE / GQA+KV Cache，带自动单元测试） | `uv run python phase2/01_attention_exercises.py` |
+| `00_components_demo.py` | **Step 2 & 3（学 1 节）**：5 大核心组件分段可运行演示（BPE 字节对分词 / 自注意力 / RoPE+RMSNorm+SwiGLU / GQA+KV Cache / 下一个词预测误差 Loss） | `uv run python phase2/00_components_demo.py --section 1`（1~5 或 `all`） |
+| `01_attention_exercises.py` | **Step 2 & 3（练 1 节）**：与演示 1:1 对齐的 5 小节、7 道渐进手写算子练习（覆盖全部 `--section 1..5`，支持单节校验与全量总验收） | `uv run python phase2/01_attention_exercises.py --section 1`（1~5 或 `all`） |
 | `02_mini_gpt.py` | **Step 4 & 5**：完整微型 GPT 预训练与文本采样脚本（支持 `classic` vs `modern` 架构一键消融——像控制变量法一样只换架构零件看效果差距） | 见下方 CPU / GPU 与破坏性实验命令 |
 
 > 所有脚本均**零外部下载**（仅依赖 Python 标准库 + PyTorch + NumPy），自动适配公司 Codespaces CPU 与家里 WSL2 RTX 5060 Ti GPU。
@@ -49,29 +49,24 @@ Mean Pooling / RNN 死穴
   → Prefill (Compute-bound) vs Decode (Memory-bound) + Perplexity
 ```
 
-### Step 2：按模块运行 5 大组件演示
-每读完 `00_mental_model.md` 里的对应章节，就立刻跑对应的 `--section`，亲眼看到张量数值、方差变化、显存对比与耗时差距：
-```bash
-# 按模块分段运行（推荐：读一章、跑一章）
-uv run python phase2/00_components_demo.py --section 1   # 极简 BPE 分词器 + 中英文 Token 消耗对比
-uv run python phase2/00_components_demo.py --section 2   # Scaled Dot-Product Attention + 缩放方差对比 + Causal Mask
-uv run python phase2/00_components_demo.py --section 3   # RoPE 相对位置不变性 + RMSNorm + SwiGLU 门控
-uv run python phase2/00_components_demo.py --section 4   # GQA vs MHA 显存对比 + KV Cache 增量推理一致性与提速
-uv run python phase2/00_components_demo.py --section 5   # 1 层迷你 GPT 的 Next-Token Prediction 错位对齐与 Loss
+### Step 2 & 3：“学 1 节 → 练 1 节” 5 步 1:1 闭环（演示 + 手写算子）
+不要一次性跑完 5 个演示再回头背代码！严格按下面这张 **5 步 1:1 对照表** 推进：每看完 1 节演示（亲眼看到张量 Shape、方差、显存与 Loss 变化），**立刻打开 [01_attention_exercises.py](01_attention_exercises.py) 补全本节对应的函数 `TODO` 并跑单节校验**，通过后再进下一节（全 5 节共 7 道题）：
 
-# 或一次性跑完 5 个模块（加 --cpu 可强制在 CPU 上跑）
+| 步骤 / 小节 | 对应概念站（`00_mental_model.md`） | 1. 先跑组件演示（学 1 节） | 2. 立刻手写函数（`01_attention_exercises.py`） | 3. 单节自动校验（练 1 节） |
+| :--- | :--- | :--- | :--- | :--- |
+| **第 1 步 · Section 1**<br>BPE 分词 | 第 9 站 | `uv run python phase2/00_components_demo.py --section 1` | `bpe_count_and_merge_once` | `uv run python phase2/01_attention_exercises.py --section 1` |
+| **第 2 步 · Section 2**<br>Scaled Dot-Product Attention | 第 1～4 站 | `uv run python phase2/00_components_demo.py --section 2` | `scaled_dot_product_attention` | `uv run python phase2/01_attention_exercises.py --section 2` |
+| **第 3 步 · Section 3**<br>现代核心积木 | 第 7～8 站 | `uv run python phase2/00_components_demo.py --section 3` | `rms_norm`<br>`apply_rope`<br>`swiglu_ffn` | `uv run python phase2/01_attention_exercises.py --section 3` |
+| **第 4 步 · Section 4**<br>GQA + KV Cache | 第 5～6 站 | `uv run python phase2/00_components_demo.py --section 4` | `gqa_attention_with_kv_cache` | `uv run python phase2/01_attention_exercises.py --section 4` |
+| **第 5 步 · Section 5**<br>Next-Token 错位 Loss | 第 4 & 10 站 | `uv run python phase2/00_components_demo.py --section 5` | `compute_next_token_loss` | `uv run python phase2/01_attention_exercises.py --section 5` |
+
+全部 5 个小节逐一通关后，再跑一次全量总验收（目标达成 `总进度：7/7 已通过`，加 `--cpu` 可强制在 CPU 运行）：
+```bash
+# 全量演示回顾
 uv run python phase2/00_components_demo.py --section all
-```
 
-### Step 3：手撕 4 大核心算子
-看懂演示里的 Shape 变换和数值后，打开 [01_attention_exercises.py](01_attention_exercises.py)，依次补全 4 个函数的 `TODO`，每写完一个就运行校验，目标达成 `4/4 已通过`：
-1. `scaled_dot_product_attention(q, k, v, causal=True)`
-2. `rms_norm(x, weight, eps=1e-6)`
-3. `apply_rope(x, cos, sin)`
-4. `gqa_attention_with_kv_cache(q, k, v, past_kv=None, causal=True)`
-
-```bash
-uv run python phase2/01_attention_exercises.py
+# 全量 7 道题总验收（默认等价于 --section all）
+uv run python phase2/01_attention_exercises.py --section all
 ```
 
 ### Step 4：从零预训练微型 GPT 与架构消融
@@ -102,7 +97,7 @@ uv run python phase2/02_mini_gpt.py --arch modern  --max-steps 600 --seed 42
      uv run python phase2/02_mini_gpt.py --arch modern --max-steps 300 --temperature 2.5
      ```
 4. **实验 D（KV Cache 缓存了错误维度或忘拼历史）**：
-   - 在 `01_attention_exercises.py` 练习 4 中，张量形状是 `(B, H, T, D)`（批次, 头数, 序列长度/时间, 单头维度），**下标 `2` 才是时间维 `T`**。如果不把 `past_k / past_v` 沿 `dim=2` 拼接，新旧 token 的历史就会错位或丢失；如果错把扩展后的 `H_q`（查询头数）而不是压缩后的 `H_kv`（键值头数）存进 `present_kv`，GQA 省显存的设计就会彻底白费——单元测试会立即抓出数值偏差或显存冗余。
+   - 在 `01_attention_exercises.py` 的 Section 4（`gqa_attention_with_kv_cache`）中，张量形状是 `(B, H, T, D)`（批次, 头数, 序列长度/时间, 单头维度），**下标 `2` 才是时间维 `T`**。如果不把 `past_k / past_v` 沿 `dim=2` 拼接，新旧 token 的历史就会错位或丢失；如果错把扩展后的 `H_q`（查询头数）而不是压缩后的 `H_kv`（键值头数）存进 `present_kv`，GQA 省显存的设计就会彻底白费——单元测试会立即抓出数值偏差或显存冗余。
 
 ---
 
@@ -111,8 +106,9 @@ uv run python phase2/02_mini_gpt.py --arch modern  --max-steps 600 --seed 42
 ### 上班在公司（GitHub Codespaces · CPU）
 ```bash
 uv run python phase1/check_env.py
-uv run python phase2/00_components_demo.py --section 1 --cpu   # 按需切换 1~5
-uv run python phase2/01_attention_exercises.py --cpu
+# 学 1 节 → 练 1 节（按需同步切换 --section 1~5）
+uv run python phase2/00_components_demo.py --section 1 --cpu
+uv run python phase2/01_attention_exercises.py --section 1 --cpu
 uv run python phase2/02_mini_gpt.py --arch classic --fast-dev-run --cpu
 uv run python phase2/02_mini_gpt.py --arch modern  --fast-dev-run --cpu
 ```
@@ -122,7 +118,7 @@ uv run python phase2/02_mini_gpt.py --arch modern  --fast-dev-run --cpu
 git pull
 uv run python phase1/check_env.py
 uv run python phase2/00_components_demo.py --section all
-uv run python phase2/01_attention_exercises.py
+uv run python phase2/01_attention_exercises.py --section all
 # 架构消融对比（内置语料）
 uv run python phase2/02_mini_gpt.py --arch classic --max-steps 600 --seed 42
 uv run python phase2/02_mini_gpt.py --arch modern  --max-steps 600 --seed 42
@@ -138,5 +134,5 @@ uv run python phase2/02_mini_gpt.py --arch modern --text-file data/my_corpus.txt
 - [ ] **费曼口述 1**：不用公式，用大白话讲清 Q / K / V 分别是什么、为什么要除以 $\sqrt{d_k}$、以及为什么必须加下三角 Causal Mask。
 - [ ] **费曼口述 2**：能给后端/Android 同事讲明白 **Prefill** 和 **Decode** 的本质区别、为什么 Decode 是 **Memory-bound（访存受限）**，以及 **GQA** 如何帮长上下文省下 KV Cache 显存。
 - [ ] **费曼口述 3**：能解释为什么现代 LLM 放弃绝对位置编码改用 **RoPE**、放弃 LayerNorm 改用 **RMSNorm**、并用 **SwiGLU** 替代普通激活层。
-- [ ] **代码实操 1**：不查资料完成 [01_attention_exercises.py](01_attention_exercises.py) 全部 4 道题（`4/4 已通过`）。
+- [ ] **代码实操 1**：不查资料完成 [01_attention_exercises.py](01_attention_exercises.py) 全部 5 个小节、7 道题（运行 `--section all` 达成 `总进度：7/7 已通过`）。
 - [ ] **代码实操 2**：在 [02_mini_gpt.py](02_mini_gpt.py) 中成功训练收敛 `classic` 与 `modern` 两种微型 GPT，并记录相同步数下的 `val_loss`（`val_` = validation 验证集，没参与背题的“模拟考卷”误差分数）、困惑度（Perplexity，平均在几个候选词之间犹豫）与吞吐速度（`tok/s`，每秒处理多少个词元/token）。

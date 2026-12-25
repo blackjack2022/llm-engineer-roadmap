@@ -1,23 +1,39 @@
 """Phase 5 核心算法手写练习：量化压缩、端侧性能预算与知识蒸馏损失。
 
+采用“学完 1 小节 → 立刻练 1 小节（1:1 闭环）”体系，与 `00_quantization_and_perf_demo.py` 的 4 个小节一一对应：
+    - Section 1：对称 INT8 量化与反量化（`symmetric_quantize_int8` & `dequantize_int8`）
+    - Section 2：Group-wise 分组 INT4 模拟量化（`groupwise_fake_quantize_int4`）
+    - Section 3：手机端侧权重体积、KV Cache 显存与解码速度上限（`estimate_mobile_llm_budget` + `estimate_kv_cache_gb`）
+    - Section 4：带 T^2 缩放因子的白盒知识蒸馏联合损失（`distillation_loss`）
+
 前置建议：
     如果你对对称量化、Scale 缩放系数、离群值（Outlier）、Group-wise 分组量化、
-    Decode 带宽公式或带 T^2 缩放的 KL 蒸馏损失还不熟悉，请先精读 `phase5/00_mental_model.md`，
-    并运行配套演示：
-        uv run python phase5/00_quantization_and_perf_demo.py --section all --cpu
+    Decode 带宽公式、KV Cache 或带 T^2 缩放的 KL 蒸馏损失还不熟悉，请先精读 `phase5/00_mental_model.md`，
+    并按小节先跑对应演示再做本节练习：
+        uv run python phase5/00_quantization_and_perf_demo.py --section 1 --cpu
+        uv run python phase5/01_quantization_exercises.py --section 1 --cpu
 
-直接运行本文件即可自动判题校验你的实现（目标：4/4 已通过）：
-    uv run python phase5/01_quantization_exercises.py
+运行方式（支持按小节单独判题或全量验收，目标：5/5 已通过）：
+    uv run python phase5/01_quantization_exercises.py --section 1
+    uv run python phase5/01_quantization_exercises.py --section 2
+    uv run python phase5/01_quantization_exercises.py --section 3
+    uv run python phase5/01_quantization_exercises.py --section 4
+    uv run python phase5/01_quantization_exercises.py --section all   # 等价于不带参数直接运行
+    uv run python phase5/01_quantization_exercises.py --section all --cpu
 """
 
 from __future__ import annotations
 
+import argparse
 import math
 
 import torch
 import torch.nn.functional as F
 
 
+# ============================================================================
+# Section 1 练习（对应 demo --section 1）：对称 INT8 量化与反量化
+# ============================================================================
 def symmetric_quantize_int8(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """练习 1A：实现每行对称 INT8 量化（范围 [-127, 127]）。
 
@@ -56,6 +72,9 @@ def dequantize_int8(q: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     raise NotImplementedError("请完成练习 1B: dequantize_int8")
 
 
+# ============================================================================
+# Section 2 练习（对应 demo --section 2）：Group-wise 分组 INT4 模拟量化
+# ============================================================================
 def groupwise_fake_quantize_int4(w: torch.Tensor, group_size: int = 32) -> torch.Tensor:
     """练习 2：实现 Group-wise 分组对称 INT4 模拟量化（Fake Quantize，范围 [-7, 7]）。
 
@@ -81,12 +100,15 @@ def groupwise_fake_quantize_int4(w: torch.Tensor, group_size: int = 32) -> torch
     raise NotImplementedError("请完成练习 2: groupwise_fake_quantize_int4")
 
 
+# ============================================================================
+# Section 3 练习（对应 demo --section 3）：手机端侧权重体积、KV Cache 与速度预算
+# ============================================================================
 def estimate_mobile_llm_budget(
     params_b: float,
     bits_per_weight: float,
     mem_bandwidth_gb_s: float,
 ) -> dict[str, float]:
-    """练习 3：根据物理公式估算手机端侧大模型权重体积与理论解码速度上限。
+    """练习 3a：根据物理公式估算手机端侧大模型权重体积与理论解码速度上限。
 
     输入：
         params_b: 模型参数量，单位为十亿（Billion），例如 3.0 表示 3B 模型（3 × 10^9 参数）。
@@ -109,9 +131,61 @@ def estimate_mobile_llm_budget(
         若任意输入参数 <= 0，抛出 ValueError。
     """
     # TODO: 删除下方 NotImplementedError 并完成你的实现
-    raise NotImplementedError("请完成练习 3: estimate_mobile_llm_budget")
+    raise NotImplementedError("请完成练习 3a: estimate_mobile_llm_budget")
 
 
+def estimate_kv_cache_gb(
+    n_layers: int,
+    n_kv_heads: int,
+    head_dim: int,
+    context_len: int,
+    bytes_per_elem: int = 2,
+) -> float:
+    """练习 3b：根据模型结构与上下文长度估算 KV Cache 占用的内存（单位：GB，十进制 1e9 字节）。
+
+    第一性原理与端侧痛点：
+        - 为什么要存 KV Cache（键值缓存）？
+          Decode（解码）阶段每吐出 1 个新 Token（词元），注意力机制都要回头核对前面所有历史 Token 的特征；
+          如果不把历史算好的 Key（键）向量和 Value（值）向量存下来，每吐一个新字都得把整段历史从头重算一遍，
+          生成越长越慢。
+        - 端侧手机的死穴在哪里？
+          与可以用 `mmap`（内存映射文件）按需加载、系统内存吃紧时随时丢弃的模型权重不同，KV Cache 是推理过程中
+          动态写入的中间数据，常驻在 C++ 的 Native Heap（私有原生堆）里，系统无法替你回收。一旦把上下文窗口
+          `context_len` 盲目开太大，KV Cache 线性暴涨就会直接触发 Android LMK（低内存杀手）强杀 App。
+        - 工程类比：
+          类似聊天页为了避免每来一条新消息就重新排版整屏历史，把每条历史消息的布局特征缓存在内存里；
+          缓存条数上限（`context_len`）翻倍，内存占用就严格翻倍。
+
+    输入：
+        n_layers: Transformer 解码器总层数（例如 1.5B 模型常见 28 层），每层都独立保存自己的 K 和 V。
+        n_kv_heads: 每层用于缓存 Key/Value 的注意力头数。主流端侧模型采用 GQA（Grouped-Query Attention，
+            分组查询注意力），让多个查询头共享少量 KV 头（如 2 或 4），把 KV Cache 内存直接砍成几分之一。
+        head_dim: 单个注意力头的向量维度（每个头用多少个浮点数表达特征，常见 64 或 128）。
+        context_len: 上下文窗口长度（最多同时记住的历史 Token 数，对应演示里的 `n_ctx`，如 2048 / 4096 / 8192）。
+        bytes_per_elem: 每个缓存数值占用的字节数（默认 2，即 FP16 半精度浮点；若做 INT8 KV 量化如 q8_0 则为 1）。
+
+    输出：
+        KV Cache 占用的内存体积（Python float，单位为十进制 GB，即 `total_bytes / 1e9`，
+        与练习 3a 的 `weight_gb` 及 `00_quantization_and_perf_demo.py --section 3` 口径保持一致）。
+
+    物理公式推导：
+        - 每个历史 Token 在每一层都要存 **Key 与 Value 两份** 向量（所以最前面乘以 `2`）：
+          total_bytes = 2 * n_layers * n_kv_heads * head_dim * context_len * bytes_per_elem
+        - 换算为十进制 GB：
+          kv_cache_gb = total_bytes / 1e9
+        - 小学算术手算参考（1.5B 模型：`n_layers=28, n_kv_heads=2, head_dim=128, context_len=4096, bytes_per_elem=2`）：
+          2 * 28 * 2 * 128 * 4096 * 2 = 117,440,512 字节 = 0.117440512 GB（约 0.117 GB）。
+
+    要求：
+        若任意输入参数（n_layers, n_kv_heads, head_dim, context_len, bytes_per_elem）<= 0，抛出 ValueError。
+    """
+    # TODO: 删除下方 NotImplementedError 并完成你的实现
+    raise NotImplementedError("请完成练习 3b: estimate_kv_cache_gb")
+
+
+# ============================================================================
+# Section 4 练习（对应 demo --section 4）：带 T^2 缩放因子的白盒知识蒸馏损失
+# ============================================================================
 def distillation_loss(
     student_logits: torch.Tensor,
     teacher_logits: torch.Tensor,
@@ -151,16 +225,50 @@ def distillation_loss(
 # ============================================================================
 # 自动判题套件
 # ============================================================================
-def run_checks() -> None:
-    torch.manual_seed(42)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Running Phase 5 quantization & distillation checks on {device}...\n")
+def get_device(force_cpu: bool = False) -> torch.device:
+    if not force_cpu and torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")
 
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Phase 5 端侧量化、预算估算与知识蒸馏练习自动判题（1:1 对应 demo 的 4 个小节）"
+    )
+    parser.add_argument(
+        "--section",
+        type=str,
+        default="all",
+        choices=["1", "2", "3", "4", "all"],
+        help="选择要判题的小节（1..4 或 all，默认 all）",
+    )
+    parser.add_argument(
+        "--cpu",
+        action="store_true",
+        help="强制使用 CPU 运行判题（方便在公司 Codespaces 或对比设备时使用）",
+    )
+    return parser.parse_args()
+
+
+def run_checks(section: str = "all", force_cpu: bool = False) -> None:
+    torch.manual_seed(42)
+    device = get_device(force_cpu=force_cpu)
+    print(
+        f"Running Phase 5 quantization & distillation checks on {device} "
+        f"(section={section})...\n"
+    )
+
+    all_checks = [
+        ("1", "Section 1 | 1. symmetric_quantize_int8 & dequantize_int8", _check_symmetric_int8),
+        ("2", "Section 2 | 2. groupwise_fake_quantize_int4", _check_groupwise_int4),
+        ("3", "Section 3 | 3a. estimate_mobile_llm_budget", _check_mobile_budget),
+        ("3", "Section 3 | 3b. estimate_kv_cache_gb", _check_kv_cache_gb),
+        ("4", "Section 4 | 4. distillation_loss", _check_distillation_loss),
+    ]
     checks = [
-        ("1. symmetric_quantize_int8 & dequantize_int8", _check_symmetric_int8),
-        ("2. groupwise_fake_quantize_int4", _check_groupwise_int4),
-        ("3. estimate_mobile_llm_budget", _check_mobile_budget),
-        ("4. distillation_loss", _check_distillation_loss),
+        (name, fn)
+        for sec, name, fn in all_checks
+        if section == "all" or sec == section
     ]
 
     passed = 0
@@ -174,7 +282,24 @@ def run_checks() -> None:
         except Exception as exc:
             print(f"[FAIL] {name} -> {type(exc).__name__}: {exc}")
 
-    print(f"\n进度：{passed}/{len(checks)} 已通过")
+    print(f"\n进度（section={section}）：{passed}/{len(checks)} 已通过")
+    if passed == len(checks):
+        if section in ("1", "2", "3"):
+            next_sec = int(section) + 1
+            print(
+                f"🎉 Section {section} 已通关！立刻进入下一小节演示："
+                f"uv run python phase5/00_quantization_and_perf_demo.py --section {next_sec}"
+            )
+        elif section == "4":
+            print(
+                "🎉 Section 4 已通关！建议再运行一次全量验收："
+                "uv run python phase5/01_quantization_exercises.py --section all"
+            )
+        else:
+            print(
+                "🎉 Phase 5 全部 5 项核心算法练习已通关！"
+                "下一步可进入 phase5/02_android_llamacpp_guide.md 开始蒸馏量化与 Android 真机部署。"
+            )
 
 
 def _check_symmetric_int8(device: torch.device) -> None:
@@ -244,6 +369,60 @@ def _check_mobile_budget(_device: torch.device) -> None:
     raise AssertionError("非正参数输入时应抛出 ValueError")
 
 
+def _check_kv_cache_gb(_device: torch.device) -> None:
+    # 1. 与 demo --section 3 中 1.5B 模型 @ n_ctx=4096、FP16(默认 bytes_per_elem=2) 完全一致
+    gb_fp16 = estimate_kv_cache_gb(
+        n_layers=28,
+        n_kv_heads=2,
+        head_dim=128,
+        context_len=4096,
+    )
+    expected_fp16 = (2 * 28 * 2 * 128 * 4096 * 2) / 1e9
+    assert isinstance(gb_fp16, float), f"返回值应为 float，实际为 {type(gb_fp16).__name__}"
+    assert math.isclose(gb_fp16, expected_fp16, rel_tol=1e-6), (
+        f"1.5B@4K FP16 期望 KV Cache={expected_fp16:.9f} GB，实际 {gb_fp16:.9f} GB"
+        "（提示：别漏乘 2 表示 K 和 V 两份，并除以 1e9 换算为十进制 GB）"
+    )
+
+    # 2. 上下文长度翻倍到 8192，KV Cache 内存应严格线性翻倍
+    gb_8k = estimate_kv_cache_gb(
+        n_layers=28,
+        n_kv_heads=2,
+        head_dim=128,
+        context_len=8192,
+    )
+    assert math.isclose(gb_8k, expected_fp16 * 2.0, rel_tol=1e-6), (
+        f"context_len 翻倍后 KV Cache 应严格翻倍：期望 {expected_fp16 * 2.0:.9f} GB，实际 {gb_8k:.9f} GB"
+    )
+
+    # 3. INT8 KV 量化（bytes_per_elem=1）应将内存恰好砍半
+    gb_int8 = estimate_kv_cache_gb(
+        n_layers=28,
+        n_kv_heads=2,
+        head_dim=128,
+        context_len=4096,
+        bytes_per_elem=1,
+    )
+    assert math.isclose(gb_int8, expected_fp16 * 0.5, rel_tol=1e-6), (
+        f"bytes_per_elem=1 时 KV Cache 应砍半：期望 {expected_fp16 * 0.5:.9f} GB，实际 {gb_int8:.9f} GB"
+    )
+
+    # 4. 边界校验：任意输入参数 <= 0 时必须抛出 ValueError
+    invalid_cases = [
+        (0, 2, 128, 4096, 2),
+        (28, -2, 128, 4096, 2),
+        (28, 2, 0, 4096, 2),
+        (28, 2, 128, -1, 2),
+        (28, 2, 128, 4096, 0),
+    ]
+    for bad_args in invalid_cases:
+        try:
+            estimate_kv_cache_gb(*bad_args)
+        except ValueError:
+            continue
+        raise AssertionError(f"非正参数输入 {bad_args} 时应抛出 ValueError")
+
+
 def _check_distillation_loss(device: torch.device) -> None:
     s_logits = torch.randn(6, 5, device=device, requires_grad=True)
     t_logits = torch.randn(6, 5, device=device, requires_grad=True)
@@ -284,4 +463,5 @@ def _check_distillation_loss(device: torch.device) -> None:
 
 
 if __name__ == "__main__":
-    run_checks()
+    args = parse_args()
+    run_checks(section=args.section, force_cpu=args.cpu)

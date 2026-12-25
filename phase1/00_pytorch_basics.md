@@ -25,7 +25,8 @@
 
 ## 模块 1：Tensor 创建、`dtype`、元信息与设备迁移
 
-> 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 1`
+> 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 1`  
+> 本节立刻动手校验：`uv run python phase1/01a_micro_drills.py --section 1`
 
 ### 1.1 为什么需要 Tensor？
 - **原始问题**：如果用 Python `list` 嵌套 `for` 循环做几百万次加乘，每个数字都是独立对象（类似 Kotlin 的装箱 `List<List<Any>>`），既慢又没法交给显卡（GPU）并行算。
@@ -96,7 +97,8 @@ mask = torch.ones(4, 4, device=x.device, dtype=torch.bool)
 
 ## 模块 2：内存步长 `stride`、形状变换与广播（Broadcasting）
 
-> 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 2`
+> 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 2`  
+> 本节立刻动手校验：`uv run python phase1/01a_micro_drills.py --section 2`
 
 ### 2.1 为什么需要形状变换与广播？
 还记得 [00_mental_model.md](00_mental_model.md) 里的黄金三维符号 **`(B, T, D)`**（`B`=几句话、`T`=每句几个词、`D`=每词多少维）吗？
@@ -190,7 +192,8 @@ x_t = x.transpose(1, 2)      # 交换第 1 维和第 2 维 -> shape: (2, 8, 4)
 
 ## 模块 3：矩阵乘法、掩码与 Softmax 算子（铺垫 `01_tensor_exercises.py`）
 
-> 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 3`
+> 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 3`  
+> 本节立刻动手校验：`uv run python phase1/01a_micro_drills.py --section 3`
 
 ### 3.1 批矩阵乘法：`@` 与 `torch.bmm`
 - **为什么需要**：一个 Batch 里有 `B` 条样本，每条样本都要做一次 2D 矩阵乘法 `(M, K) @ (K, N) -> (M, N)`。用 `for` 循环跑 `B` 次会饿死 GPU；批矩阵乘法一条指令把 `B` 组矩阵同时算完。
@@ -250,7 +253,8 @@ x_t = x.transpose(1, 2)      # 交换第 1 维和第 2 维 -> shape: (2, 8, 4)
 
 ## 模块 4：自动求导基础（Autograd）
 
-> 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 4`
+> 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 4`  
+> 本节立刻动手校验：`uv run python phase1/01a_micro_drills.py --section 4`
 
 ### 4.1 为什么需要 Autograd？
 在 [00_mental_model.md](00_mental_model.md) 积木 4 里，我们手算了 2 个旋钮的链式法则；真实模型有几万～几十亿个旋钮，不可能手写求导公式。
@@ -294,7 +298,8 @@ b.grad.zero_()
 
 ## 模块 5：神经网络积木、数据加载与权重保存（铺垫 `02a` 与 `02`）
 
-> 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 5`
+> 运行本节演示：`uv run python phase1/00_pytorch_basics_demo.py --section 5`  
+> 本节立刻动手校验：`uv run python phase1/01a_micro_drills.py --section 5`
 
 ### 5.1 Android 工程师秒懂的组件映射
 

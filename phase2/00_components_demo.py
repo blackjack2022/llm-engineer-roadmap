@@ -1,7 +1,9 @@
 """Phase 2 配套可运行演示：5 大核心组件第一性原理拆解。
 
 无需任何外部网络下载（仅依赖 Python 标准库 + PyTorch + NumPy），自动适配 CPU 与 CUDA GPU。
-建议先阅读 `phase2/00_mental_model.md`，再按模块分段运行本脚本观察真实数值与 Shape：
+推荐严格采用“学完 1 小节 → 立刻练 1 小节（1:1 闭环）”节奏：
+先阅读 `phase2/00_mental_model.md` 对应章节，运行本脚本对应 `--section K` 看懂数值与 Shape，
+再立刻完成 `phase2/01_attention_exercises.py --section K` 的对应手写练习：
 
     uv run python phase2/00_components_demo.py --section 1   # 极简 BPE 分词器 + 中英文 Token 消耗对比
     uv run python phase2/00_components_demo.py --section 2   # Scaled Dot-Product Attention + 缩放方差 + Causal Mask
@@ -159,6 +161,10 @@ def demo_section_1_bpe() -> None:
         "  -> 观察结论：中文单字占 3 个 UTF-8 字节，在缺少中文语料合并的词表中几乎退化为单字节，"
         "14 个汉字竟消耗了 42 个 token！"
     )
+    print(
+        "\n👉 [本节完！立刻动手校验] 完成 phase2/01_attention_exercises.py 中的 Section 1 练习"
+        "（bpe_count_and_merge_once）并运行：uv run python phase2/01_attention_exercises.py --section 1"
+    )
 
 
 # =============================================================================
@@ -228,6 +234,10 @@ def demo_section_2_attention(device: torch.device) -> None:
         f"Softmax 分布: {p_scaled.cpu().numpy()}"
     )
     print("  -> 结论：不缩放时最大权重直接坍缩成 ~1.000（其余全 0），Softmax 饱和导致梯度消失！")
+    print(
+        "\n👉 [本节完！立刻动手校验] 完成 phase2/01_attention_exercises.py 中的 Section 2 练习"
+        "（scaled_dot_product_attention）并运行：uv run python phase2/01_attention_exercises.py --section 2"
+    )
 
 
 # =============================================================================
@@ -345,6 +355,10 @@ def demo_section_3_modern_blocks(device: torch.device) -> None:
         f"max={gate_signal.max().item():.3f}, mean={gate_signal.mean().item():.3f}"
     )
     print("  -> 结论：阀门支路动态决定每个隐藏通道的开合程度，比普通单路 ReLU/GELU 更细腻。")
+    print(
+        "\n👉 [本节完！立刻动手校验] 完成 phase2/01_attention_exercises.py 中的 Section 3 练习"
+        "（rms_norm、apply_rope、swiglu_ffn）并运行：uv run python phase2/01_attention_exercises.py --section 3"
+    )
 
 
 # =============================================================================
@@ -491,6 +505,10 @@ def demo_section_4_gqa_kv_cache(device: torch.device) -> None:
     print(f"  无 KV Cache 耗时: {elapsed_no_cache_ms:7.2f} ms")
     print(f"  有 KV Cache 耗时: {elapsed_with_cache_ms:7.2f} ms (加速 {elapsed_no_cache_ms / max(elapsed_with_cache_ms, 1e-6):.2f}x)")
     print(f"  两者最大绝对误差: {max_diff:.2e} -> [断言通过] 数学输出 100% 一致！")
+    print(
+        "\n👉 [本节完！立刻动手校验] 完成 phase2/01_attention_exercises.py 中的 Section 4 练习"
+        "（gqa_attention_with_kv_cache）并运行：uv run python phase2/01_attention_exercises.py --section 4"
+    )
 
 
 # =============================================================================
@@ -565,6 +583,10 @@ def demo_section_5_next_token_loss(device: torch.device) -> None:
         f"  理论盲猜基线 ln(V={vocab_size})    = {random_baseline_loss:.4f} | 理论盲猜 Perplexity = {vocab_size:.2f}"
     )
     print("  -> 工程自检秘诀：新写好 GPT 后第一件事就是看第 0 步 Loss 是否接近 ln(vocab_size)！")
+    print(
+        "\n👉 [本节完！立刻动手校验] 完成 phase2/01_attention_exercises.py 中的 Section 5 练习"
+        "（compute_next_token_loss）并运行：uv run python phase2/01_attention_exercises.py --section 5"
+    )
 
 
 def main() -> None:

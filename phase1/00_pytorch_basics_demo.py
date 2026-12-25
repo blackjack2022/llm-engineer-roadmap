@@ -370,13 +370,13 @@ def main() -> None:
     device = torch.device("cuda" if (not args.cpu) and torch.cuda.is_available() else "cpu")
     print(f"PyTorch {torch.__version__} | Running basics demo on device: {device}")
 
-    if args.section == "all":
-        for sec_id in ("1", "2", "3", "4", "5"):
-            SECTIONS[sec_id](device)
-    else:
-        SECTIONS[args.section](device)
-
-    print("演示完成！下一步建议先做 6 道微操热身题：`uv run python phase1/01a_micro_drills.py`")
+    keys = ("1", "2", "3", "4", "5") if args.section == "all" else (args.section,)
+    for sec_id in keys:
+        SECTIONS[sec_id](device)
+        print(
+            f"\n👉 [模块 {sec_id} 看完啦！立刻动手校验] 完成 phase1/01a_micro_drills.py 的 Section {sec_id} 练习并运行：\n"
+            f"   uv run python phase1/01a_micro_drills.py --section {sec_id}"
+        )
 
 
 if __name__ == "__main__":

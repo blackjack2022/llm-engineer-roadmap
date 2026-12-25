@@ -55,16 +55,18 @@ def stable_softmax(x: torch.Tensor, dim: int = -1) -> torch.Tensor:
     raise NotImplementedError("请完成练习 3: stable_softmax")
 
 
-def run_checks() -> None:
+def run_checks(section: str = "all", force_cpu: bool = False) -> None:
     torch.manual_seed(42)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Running Phase 1 tensor checks on {device}...\n")
+    device = torch.device("cuda" if (not force_cpu) and torch.cuda.is_available() else "cpu")
+    print(f"Running Phase 1 tensor checks (--section {section}) on {device}...\n")
 
-    checks = [
-        ("1. batch_matmul", _check_batch_matmul),
-        ("2. apply_causal_mask", _check_causal_mask),
-        ("3. stable_softmax", _check_stable_softmax),
-    ]
+    all_checks = {
+        "1": ("1. batch_matmul", _check_batch_matmul),
+        "2": ("2. apply_causal_mask", _check_causal_mask),
+        "3": ("3. stable_softmax", _check_stable_softmax),
+    }
+    keys = ("1", "2", "3") if section == "all" else (section,)
+    checks = [all_checks[k] for k in keys]
 
     passed = 0
     for name, fn in checks:
@@ -127,4 +129,15 @@ def _check_stable_softmax(device: torch.device) -> None:
 
 
 if __name__ == "__main__":
-    run_checks()
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Phase 1 Step 6：核心张量算子练习校验器")
+    parser.add_argument(
+        "--section",
+        choices=["1", "2", "3", "all"],
+        default="all",
+        help="只校验指定题号（1~3）或全部（all）",
+    )
+    parser.add_argument("--cpu", action="store_true", help="强制在 CPU 上运行校验")
+    args = parser.parse_args()
+    run_checks(section=args.section, force_cpu=args.cpu)

@@ -11,8 +11,8 @@
 | 文件 | 对应步骤 / 任务 | 运行 / 阅读方式 |
 | :--- | :--- | :--- |
 | `00_mental_model.md` | **Step 1**：端侧大模型第一性原理总骨架（物理瓶颈、解码带宽公式、蒸馏、量化与 Android 工程） | 精读并完成文末费曼自检 |
-| `00_quantization_and_perf_demo.py` | **Step 2**：4 段式可运行演示（对称量化与离群值灾难、分组量化、端侧资源估算、知识蒸馏） | `uv run python phase5/00_quantization_and_perf_demo.py --section 1` |
-| `01_quantization_exercises.py` | **Step 3**：4 道核心算法手写练习（INT8 对称量化、INT4 分组量化、端侧预算公式、蒸馏联合损失） | `uv run python phase5/01_quantization_exercises.py` |
+| `00_quantization_and_perf_demo.py` | **Step 2 & 3（学）**：4 段式可运行演示（对称量化与离群值灾难、分组量化、端侧资源与 KV Cache 估算、知识蒸馏） | `uv run python phase5/00_quantization_and_perf_demo.py --section 1` |
+| `01_quantization_exercises.py` | **Step 2 & 3（练）**：与演示 1:1 对应的 4 小节共 5 道手写练习（支持 `--section 1..4/all` 与 `--cpu`） | `uv run python phase5/01_quantization_exercises.py --section 1` |
 | `02_android_llamacpp_guide.md` | **Step 4 & 5**：家里 RTX 5060 Ti 蒸馏量化 + Android NDK / JNI / `llama.cpp` 真机部署与压测手册 | 按阶段 A → B → C 实战落地 |
 
 ---
@@ -33,29 +33,26 @@ uv run python phase1/check_env.py
 4. 量化的本质、离群值灾难与分组量化（`GGUF Q4_K_M` / `AWQ` / `GPTQ`）
 5. Android 端侧推理工程（`mmap` 零拷贝内存映射 vs `read()`、JNI + `callbackFlow`、大小核绑核、KV Cache 权衡）
 
-### Step 2：运行 4 大核心原理演示（零大模型下载，纯 CPU 秒跑）
-每读完 `00_mental_model.md` 的一个模块，就跑一次对应的 `--section` 亲眼看数值变化：
-```bash
-# 按模块分段运行（推荐：读一章、跑一章）
-uv run python phase5/00_quantization_and_perf_demo.py --section 1 --cpu  # 对称 INT8/INT4 与单离群值灾难
-uv run python phase5/00_quantization_and_perf_demo.py --section 2 --cpu  # Group-wise 分组 INT4 拯救精度与真实压缩比
-uv run python phase5/00_quantization_and_perf_demo.py --section 3 --cpu  # 手机端侧内存、KV Cache 与 Tokens/s 估算器
-uv run python phase5/00_quantization_and_perf_demo.py --section 4 --cpu  # 极简知识蒸馏：纯硬标签 vs 软标签 KL 对比
+### Step 2 & Step 3（1:1 闭环）：学 1 节原理演示 → 立刻练 1 节手写题
+本阶段零外部大模型下载、纯 CPU 几秒可跑完。**不要一口气看完 4 节演示再回头刷题**——请严格按下方 4 步对照表，每跑完 1 节演示看清数值规律，立刻打开 [01_quantization_exercises.py](01_quantization_exercises.py) 闭卷手写并判题，打通一节再进下一节：
 
-# 或一次性全量运行 4 个模块
-uv run python phase5/00_quantization_and_perf_demo.py
-```
+| 步数 / 小节 | 本节核心内容与对应手写题 | ① 先跑演示（看清原理与数值） | ② 立刻动手校验（闭卷手写 + 自动判题） |
+| :--- | :--- | :--- | :--- |
+| **第 1 步（Section 1）** | 对称 INT8/INT4 量化与单离群值（Outlier）灾难<br>练习 1A/1B：`symmetric_quantize_int8` & `dequantize_int8` | `uv run python phase5/00_quantization_and_perf_demo.py --section 1` | `uv run python phase5/01_quantization_exercises.py --section 1` |
+| **第 2 步（Section 2）** | Group-wise 分组 INT4 拯救离群值与真实压缩比<br>练习 2：`groupwise_fake_quantize_int4` | `uv run python phase5/00_quantization_and_perf_demo.py --section 2` | `uv run python phase5/01_quantization_exercises.py --section 2` |
+| **第 3 步（Section 3）** | 手机端侧权重体积、KV Cache（键值缓存）显存与解码速度上限<br>练习 3a：`estimate_mobile_llm_budget` + 练习 3b：`estimate_kv_cache_gb` | `uv run python phase5/00_quantization_and_perf_demo.py --section 3` | `uv run python phase5/01_quantization_exercises.py --section 3` |
+| **第 4 步（Section 4）** | 白盒知识蒸馏：纯硬标签 vs 带 $T^2$ 缩放软标签 KL（$T^2$ 用于抵消 `logits / T` 导致的软标签梯度缩小）<br>练习 4：`distillation_loss` | `uv run python phase5/00_quantization_and_perf_demo.py --section 4` | `uv run python phase5/01_quantization_exercises.py --section 4` |
 
-### Step 3：闭卷手写 4 道端侧算法核心练习
-打开 [01_quantization_exercises.py](01_quantization_exercises.py)，补全以下 4 个函数并跑通自动判题（目标：`4/4 已通过`）：
-1. `symmetric_quantize_int8` & `dequantize_int8`（每行对称量化到 `[-127, 127]`）
-2. `groupwise_fake_quantize_int4`（分组 INT4 模拟量化，抵御离群值）
-3. `estimate_mobile_llm_budget`（端侧权重体积与理论解码速度上限估算）
-4. `distillation_loss`（带 $T^2$ 缩放因子的软标签 KL + 硬标签交叉熵联合损失；$T^2$ 用于抵消 `logits / T` 导致的软标签梯度缩小）
-
-```bash
-uv run python phase5/01_quantization_exercises.py
-```
+> **小贴士**：
+> - 在公司 GitHub Codespaces（纯 CPU）或需要强制对比 CPU 设备时，上述任意命令末尾均可追加 `--cpu`（例如 `uv run python phase5/01_quantization_exercises.py --section 1 --cpu`）。
+> - 4 个小节逐一打通后，运行一次全量验收（目标：`5/5 已通过`）：
+> ```bash
+> # 全量重跑 4 节演示（可选复习）
+> uv run python phase5/00_quantization_and_perf_demo.py --section all
+>
+> # 全量校验全部 5 项手写练习（--section 默认即为 all）
+> uv run python phase5/01_quantization_exercises.py --section all
+> ```
 
 ### Step 4：小模型蒸馏与 GGUF 多位宽量化（家里 RTX 5060 Ti 16GB）
 按照 [02_android_llamacpp_guide.md](02_android_llamacpp_guide.md) 的 **阶段 A**：
@@ -76,11 +73,14 @@ uv run python phase5/01_quantization_exercises.py
 ### 上班在公司（GitHub Codespaces · CPU）
 适合做**不依赖大显卡与真机**的算法理解、代码编写与源码精读：
 ```bash
-# 1. 跑通量化/估算/蒸馏演示与练习
-uv run python phase5/00_quantization_and_perf_demo.py --cpu
-uv run python phase5/01_quantization_exercises.py
+# 1. 按“学 1 节 → 练 1 节”节奏逐节打通（示例：Section 1，可依次替换为 2 / 3 / 4）
+uv run python phase5/00_quantization_and_perf_demo.py --section 1 --cpu
+uv run python phase5/01_quantization_exercises.py --section 1 --cpu
 
-# 2. 编写/完善评测脚本、Kotlin UI 与 JNI 接口层代码、精读 llama.cpp 的 ggml-quants.c 与 llama.cpp 源码
+# 2. 全部完成后全量验收（目标 5/5 已通过）
+uv run python phase5/01_quantization_exercises.py --section all --cpu
+
+# 3. 编写/完善评测脚本、Kotlin UI 与 JNI 接口层代码、精读 llama.cpp 的 ggml-quants.c 与 llama.cpp 源码
 ```
 
 ### 下班在家里（WSL2 RTX 5060 Ti 16GB + Android 真机）

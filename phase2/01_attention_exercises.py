@@ -1,18 +1,23 @@
-"""Phase 2 任务 1：现代 LLM 核心算子手写练习（4 道渐进题）。
+"""Phase 2 任务 1：现代 LLM 核心算子手写练习（5 大模块 1:1 闭环，共 7 道渐进题）。
 
-前置建议：
-    如果你对 Scaled Dot-Product Attention、Causal Mask、RMSNorm、RoPE 或 GQA + KV Cache
-    的动机和张量 Shape 还不够熟悉，请先阅读 `phase2/00_mental_model.md`，并运行配套演示：
-        uv run python phase2/00_components_demo.py --section all
+推荐采用“学完 1 小节 → 立刻练 1 小节（1:1 闭环）”节奏：
+先阅读 `phase2/00_mental_model.md` 对应章节并运行 `phase2/00_components_demo.py --section K`，
+随后立刻完成本文件对应的 Section K 练习并单节校验：
 
-直接运行本文件即可自动校验你的实现（目标：4/4 已通过）：
-    uv run python phase2/01_attention_exercises.py
-    uv run python phase2/01_attention_exercises.py --cpu
+    uv run python phase2/01_attention_exercises.py --section 1   # Section 1: BPE 单步统计与合并
+    uv run python phase2/01_attention_exercises.py --section 2   # Section 2: Scaled Dot-Product Attention
+    uv run python phase2/01_attention_exercises.py --section 3   # Section 3: RMSNorm + RoPE + SwiGLU
+    uv run python phase2/01_attention_exercises.py --section 4   # Section 4: GQA + KV Cache
+    uv run python phase2/01_attention_exercises.py --section 5   # Section 5: Next-Token 错位交叉熵 Loss
+    uv run python phase2/01_attention_exercises.py --section all # 全部 7 题总验收（默认）
+    uv run python phase2/01_attention_exercises.py --cpu         # 强制在 CPU 上校验
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import Counter
+from collections.abc import Callable
 import math
 
 import torch
@@ -20,7 +25,58 @@ import torch.nn.functional as F
 
 
 # =============================================================================
-# 练习 1：手写带因果掩码的 Scaled Dot-Product Attention
+# Section 1 练习：手写 BPE（Byte-Pair Encoding）单步统计与合并
+# =============================================================================
+
+
+def bpe_count_and_merge_once(
+    ids: list[int],
+    new_id: int,
+) -> tuple[tuple[int, int], list[int]]:
+    """Section 1 练习：实现 BPE（Byte-Pair Encoding，字节对编码）训练期的单步高频对统计与合并。
+
+    原始痛点：
+        神经网络不认识汉字或英文字母，只认识整数编号（token ID，其中 token / 词元是文本切分后的最小积木块）。
+        如果按单字符切分，一句话会变成几百个 token，导致后续注意力计算量暴涨；
+        如果按完整单词切分，词表会膨胀到数百万，遇到新词或拼写错误还会退化成未知词 <UNK>（OOV，词表外未知词）造成信息丢失。
+
+    为什么要写它：
+        现代大模型分词器（BPE）从 0..255 单字节出发（覆盖任何 UTF-8 文本、永不 OOV），
+        在训练阶段反复做同一件事：找出当前序列中出现最频繁的一对相邻 token `(a, b)`，
+        并把序列里所有相邻出现的 `(a, b)` 从左到右合并成一个新的 `new_id`。
+        亲手写出这一核心原语，就能彻底看懂 BPE 词表是如何把高频词压缩成 1 个 token 的。
+
+    输入类型与约束：
+        ids:    list[int] -- 当前的整数 token ID 序列（长度 >= 2），请勿原地修改它
+        new_id: int       -- 分配给最高频相邻对的新 token ID（例如 256）
+
+    输出：
+        (best_pair, merged_ids)
+        - best_pair:  tuple[int, int] -- 频次最高的相邻 token 对 `(a, b)`；
+                                         若多对频次并列第一，取字典序最小（先比第 1 个数、再比第 2 个数，
+                                         例如 (1, 2) < (5, 6)）以保证结果确定可复现。
+        - merged_ids: list[int]       -- 将 `ids` 中所有相邻出现的 `best_pair` 从左到右合并为 `new_id` 后的新列表。
+
+    实现提示（先想清“为什么要这么写，不写会怎样”）：
+        1. 统计相邻对频次：用 `Counter(zip(ids, ids[1:]))`（或手写 `for a, b in zip(ids, ids[1:]):` 累加到 dict）。
+           - 为什么用 `zip(ids, ids[1:])`？它会自动把 `[x0, x1, x2]` 配对成 `(x0, x1), (x1, x2)`，既简洁又不会下标越界。
+        2. 找出最高频对并按字典序打破平手：
+           `best_pair = min(counts, key=lambda p: (-counts[p], p))`
+           - 为什么 key 写成 `(-counts[p], p)`？频次取负后数值越小代表原频次越高；
+             频次打平时 Python 自动按元组 `p = (a, b)` 字典序取最小，避免依赖插入顺序导致结果漂移。
+        3. 从左到右贪心合并（关键边界：必须用 `while i < len(ids):` 手动控制步进）：
+           - 若 `i < len(ids) - 1 and ids[i] == best_pair[0] and ids[i + 1] == best_pair[1]`：
+             把 `new_id` 追加到结果列表，并执行 `i += 2`（跳过已被合并消耗掉的第 2 个元素！）；
+           - 否则：把 `ids[i]` 原样追加到结果列表，并执行 `i += 1`。
+           - 小数字边界检查：遇到连续重叠 `[1, 1, 1]` 合并 `(1, 1) -> 99` 时，位置 0 和 1 合并后，
+             位置 1 已被用掉，下标跳到位置 2，结果必须是 `[99, 1]`，绝不能重复消耗中间的 `1` 变成 `[99, 99]`！
+    """
+    # TODO: 删除下方 NotImplementedError 并完成你的实现
+    raise NotImplementedError("请完成 Section 1 练习: bpe_count_and_merge_once")
+
+
+# =============================================================================
+# Section 2 练习（原练习 1）：手写带因果掩码的 Scaled Dot-Product Attention
 # =============================================================================
 
 
@@ -67,7 +123,7 @@ def scaled_dot_product_attention(
 
 
 # =============================================================================
-# 练习 2：手写 RMSNorm
+# Section 3 练习 A（原练习 2）：手写 RMSNorm
 # =============================================================================
 
 
@@ -99,7 +155,7 @@ def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float = 1e-6) -> torch.
 
 
 # =============================================================================
-# 练习 3：手写 RoPE（旋转位置编码两两配对旋转）
+# Section 3 练习 B（原练习 3）：手写 RoPE（旋转位置编码两两配对旋转）
 # =============================================================================
 
 
@@ -137,7 +193,56 @@ def apply_rope(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.T
 
 
 # =============================================================================
-# 练习 4：手写支持 KV Cache 的 GQA（分组查询注意力）
+# Section 3 练习 C：手写 SwiGLU 门控前馈网络（FFN）
+# =============================================================================
+
+
+def swiglu_ffn(
+    x: torch.Tensor,
+    w_gate: torch.Tensor,
+    w_up: torch.Tensor,
+    w_down: torch.Tensor,
+) -> torch.Tensor:
+    """Section 3 练习 C：手写现代大模型标配的 SwiGLU（门控前馈网络，Feed-Forward Network）。
+
+    原始痛点：
+        注意力机制只负责把句子里不同位置的信息“搬运汇总”，但每个 token 自身还需要前馈网络（FFN）
+        做深度的非线性特征加工与知识存储。如果没有非线性激活函数，叠 100 层线性矩阵乘法也会在数学上坍缩成
+        1 个普通矩阵；而早期的单路 ReLU 会把负数一刀砍成 0 导致神经元永久失活，普通单路 GELU 在同参数量下
+        又缺少“按上下文动态开关通道”的细粒度控制。
+
+    为什么要写它：
+        Llama 3 / Qwen / DeepSeek 统一改用 SwiGLU 双支路门控结构：
+        一条支路 `x @ w_up.T` 负责提取候选特征，另一条支路 `F.silu(x @ w_gate.T)`（其中平滑激活函数
+        `SiLU(z) = z * sigmoid(z)` 会把输入调成柔和的开度系数）充当“水龙头阀门 / 混音台推子”，
+        两条支路逐元素相乘动态放行关键特征、抑制噪声，最后再用 `w_down` 压回原维度 `D`：
+            out = (F.silu(x @ w_gate.T) * (x @ w_up.T)) @ w_down.T
+
+    输入 Shape：
+        x:      (..., D) -- 任意前导维度的输入张量，例如 (B, T, D) 或 (B, D)（D = 模型隐藏维度 d_model）
+        w_gate: (H, D)   -- 阀门支路权重矩阵（与 nn.Linear(D, H).weight 同形状，H = 门控隐藏层宽度）
+        w_up:   (H, D)   -- 特征提取支路权重矩阵，形状 (H, D)
+        w_down: (D, H)   -- 输出降维权重矩阵（与 nn.Linear(H, D).weight 同形状）
+
+    输出 Shape：
+        与 x 形状完全相同 (..., D)
+
+    实现提示（先想清“为什么要这么写，不写会怎样”）：
+        1. 计算阀门支路：`gate = F.silu(x @ w_gate.T)`，形状变为 `(..., H)`。
+           - 为什么要写 `.T`（转置）？PyTorch 中 `nn.Linear(in_dim, out_dim)` 把权重存成 `(out_dim, in_dim)`，
+             因此 `w_gate` 形状是 `(H, D)`；不转置成 `(D, H)` 的话，`x` 的尾维 `D` 与 `w_gate` 维度对不上会直接报错。
+           - 为什么要套 `F.silu(...)`？提供平滑非线性，避免多层矩阵坍缩成线性变换，也避免 ReLU 把小负数一刀砍死。
+        2. 计算特征支路：`up = x @ w_up.T`，形状同样为 `(..., H)`。
+        3. 双支路逐元素相乘做门控过滤：`gated = gate * up`，形状为 `(..., H)`。
+           - 注意是逐元素乘 `*`（不是矩阵乘 `@`），让每个隐藏通道各自接受对应阀门的放大或关闭。
+        4. 降维投回原维度：`return gated @ w_down.T`，形状回到 `(..., D)`。
+    """
+    # TODO: 删除下方 NotImplementedError 并完成你的实现
+    raise NotImplementedError("请完成 Section 3 练习 C: swiglu_ffn")
+
+
+# =============================================================================
+# Section 4 练习（原练习 4）：手写支持 KV Cache 的 GQA（分组查询注意力）
 # =============================================================================
 
 
@@ -178,6 +283,57 @@ def gqa_attention_with_kv_cache(
     """
     # TODO: 删除下方 NotImplementedError 并完成你的实现
     raise NotImplementedError("请完成练习 4: gqa_attention_with_kv_cache")
+
+
+# =============================================================================
+# Section 5 练习：手写 Next-Token Prediction 错位交叉熵 Loss
+# =============================================================================
+
+
+def compute_next_token_loss(
+    logits: torch.Tensor,
+    token_ids: torch.Tensor,
+) -> torch.Tensor:
+    """Section 5 练习：实现自回归语言模型的 Next-Token Prediction（下一个词预测）错位交叉熵 Loss。
+
+    原始痛点：
+        GPT 的训练目标非常纯粹：给定前面所有词，预测紧接着的下一个词。
+        前向传播一口气对整条序列 `token_ids`（形状 `(B, T)`）的每个位置都给出了原始预测打分 `logits`
+        （尚未经过 Softmax 转概率的分数，形状 `(B, T, V)`，`V` = 词表大小）。
+        这里有两个最容易踩坑的死穴：
+        1. 如果不做“错位对齐（Shift-by-1）”，直接拿位置 `t` 的 `logits` 去预测位置 `t` 自己的 `token_ids`，
+           模型只要偷懒“复读当前输入”就能把误差降成 0，根本学不会预测下一个词！
+        2. `F.cross_entropy` 要求输入是 2D 矩阵 `(样本总数, 类别数 V)`、标签是 1D 向量 `(样本总数,)`，
+           直接塞入 3D 张量 `(B, T, V)` 会形状错位或报错。
+
+    为什么要写它：
+        把 `logits` 去掉最后一个位置（最后一个词后面没有已知标准答案），把 `token_ids` 去掉第一个位置
+        （第 0 个词前面没有上文），让位置 0 严格猜位置 1、位置 1 猜位置 2……一次前向同时产生 `B * (T - 1)` 份
+        有效监督信号；再展平送入 `F.cross_entropy`（内部融合了数值稳定的 `log_softmax`，防止自己先算
+        Softmax 再取 `log(0)` 溢出成 `NaN`），返回标量交叉熵 Loss（预测误差扣分，越小越准）。
+
+    输入 Shape：
+        logits:    (B, T, V) -- 浮点张量，模型对词表里每个候选词打出的原始得分（T >= 2）
+        token_ids: (B, T)    -- 整型张量（torch.long），整条输入序列的真实词元编号
+
+    输出 Shape：
+        loss: () -- 0 维标量浮点张量（loss.ndim == 0），所有 B * (T - 1) 个错位预测位置的平均交叉熵 Loss
+
+    实现提示（先想清“为什么要这么写，不写会怎样”）：
+        1. 错位切片（Shift-by-1）：
+           - `shift_logits = logits[:, :-1, :]`  -> 形状 `(B, T - 1, V)`
+           - `shift_targets = token_ids[:, 1:]`  -> 形状 `(B, T - 1)`
+           （小数字例：若序列是 `[10, 20, 30, 40]`，则位置 0/1/2 的打分分别去猜 `20 / 30 / 40`；
+            不切错位就成了“拿 10 猜 10”的自抄作弊！）
+        2. 展平后送入 `F.cross_entropy`：
+           - `vocab_size = shift_logits.size(-1)`
+           - `return F.cross_entropy(shift_logits.reshape(-1, vocab_size), shift_targets.reshape(-1))`
+           - 为什么必须用 `.reshape(...)` 而不是 `.view(...)`？
+             切片 `[:, :-1, :]` 和 `[:, 1:]` 会让底层内存变得不连续（non-contiguous），直接 `.view()` 会报 RuntimeError！
+           - 切记不要提前自己套 `F.softmax(shift_logits)`，`F.cross_entropy` 接收的是原始 `logits`。
+    """
+    # TODO: 删除下方 NotImplementedError 并完成你的实现
+    raise NotImplementedError("请完成 Section 5 练习: compute_next_token_loss")
 
 
 # =============================================================================
@@ -313,34 +469,173 @@ def _check_gqa_kv_cache(device: torch.device) -> None:
     )
 
 
-def run_checks(force_cpu: bool = False) -> None:
-    torch.manual_seed(42)
+def _check_bpe_count_and_merge_once(_device: torch.device) -> None:
+    # 1. 基础高频对统计与合并
+    ids1 = [1, 2, 1, 2, 3]
+    pair1, merged1 = bpe_count_and_merge_once(ids1, new_id=256)
+    assert pair1 == (1, 2), f"期望最高频 pair 为 (1, 2)，实际 {pair1}"
+    assert merged1 == [256, 256, 3], f"期望合并结果为 [256, 256, 3]，实际 {merged1}"
+    assert ids1 == [1, 2, 1, 2, 3], "请勿原地修改传入的 ids 列表"
+
+    # 2. 连续重叠边界：[1, 1, 1] 必须从左到右只合并前两个
+    pair2, merged2 = bpe_count_and_merge_once([1, 1, 1], new_id=99)
+    assert pair2 == (1, 1), f"期望最高频 pair 为 (1, 1)，实际 {pair2}"
+    assert merged2 == [99, 1], f"连续重叠 [1, 1, 1] 应只合并前两个得到 [99, 1]，实际 {merged2}"
+
+    # 3. 偶数个连续重叠：[1, 1, 1, 1] 合并为 [100, 100]
+    pair3, merged3 = bpe_count_and_merge_once([1, 1, 1, 1], new_id=100)
+    assert pair3 == (1, 1), f"期望最高频 pair 为 (1, 1)，实际 {pair3}"
+    assert merged3 == [100, 100], f"连续重叠 [1, 1, 1, 1] 应得到 [100, 100]，实际 {merged3}"
+
+    # 4. 平手打破规则：(5, 6) 与 (1, 2) 均为 2 次，应取字典序更小的 (1, 2)
+    pair4, merged4 = bpe_count_and_merge_once([5, 6, 1, 2, 5, 6, 1, 2], new_id=257)
+    assert pair4 == (1, 2), f"频次并列时应取字典序最小的 (1, 2)，实际 {pair4}"
+    assert merged4 == [5, 6, 257, 5, 6, 257], f"平手合并结果不正确，实际 {merged4}"
+
+
+def _check_swiglu_ffn(device: torch.device) -> None:
+    bsz, seq_len, d_model, hidden_dim = 2, 5, 16, 32
+    x = torch.randn(bsz, seq_len, d_model, device=device)
+    w_gate = torch.randn(hidden_dim, d_model, device=device) * 0.2
+    w_up = torch.randn(hidden_dim, d_model, device=device) * 0.2
+    w_down = torch.randn(d_model, hidden_dim, device=device) * 0.2
+
+    out = swiglu_ffn(x, w_gate, w_up, w_down)
+    expected = (F.silu(x @ w_gate.T) * (x @ w_up.T)) @ w_down.T
+    assert out.shape == x.shape, f"期望 shape {tuple(x.shape)}，实际 {tuple(out.shape)}"
+    assert torch.allclose(out, expected, atol=1e-5), (
+        f"SwiGLU 数值与参考公式不一致，最大误差={(out - expected).abs().max().item():.2e}"
+    )
+
+    # 兼容 2D 输入 (B, D)
+    x_2d = torch.randn(3, d_model, device=device)
+    out_2d = swiglu_ffn(x_2d, w_gate, w_up, w_down)
+    expected_2d = (F.silu(x_2d @ w_gate.T) * (x_2d @ w_up.T)) @ w_down.T
+    assert out_2d.shape == x_2d.shape, f"2D 输入期望 shape {tuple(x_2d.shape)}，实际 {tuple(out_2d.shape)}"
+    assert torch.allclose(out_2d, expected_2d, atol=1e-5), "2D 输入 SwiGLU 数值不一致"
+
+    # 阀门关闭验证：当 w_gate 全 0 时，SiLU(0)=0，输出必须全为 0
+    out_closed = swiglu_ffn(x, torch.zeros_like(w_gate), w_up, w_down)
+    assert torch.allclose(out_closed, torch.zeros_like(x), atol=1e-6), (
+        "阀门权重 w_gate 全为 0 时输出应全为 0，请检查是否对 gate 与 up 做了逐元素相乘"
+    )
+
+
+def _check_next_token_loss(device: torch.device) -> None:
+    bsz, seq_len, vocab_size = 2, 6, 11
+    token_ids = torch.tensor(
+        [[0, 1, 2, 3, 4, 5], [5, 4, 3, 2, 1, 0]],
+        dtype=torch.long,
+        device=device,
+    )
+    logits = torch.randn(bsz, seq_len, vocab_size, device=device)
+    # 故意在每个位置 t 给 token_ids[b, t]（当前自身）极高打分：
+    # 若未做 Shift-by-1 错位对齐（自己抄自己），Loss 会虚低；正确错位后 Loss 会明显更高
+    for b in range(bsz):
+        for t in range(seq_len):
+            logits[b, t, token_ids[b, t]] += 8.0
+
+    loss = compute_next_token_loss(logits, token_ids)
+    assert isinstance(loss, torch.Tensor), f"期望返回 torch.Tensor，实际返回 {type(loss).__name__}"
+    assert loss.ndim == 0, f"期望返回 0 维标量 Loss（shape=()），实际 shape={tuple(loss.shape)}"
+
+    expected = F.cross_entropy(logits[:, :-1, :].reshape(-1, vocab_size), token_ids[:, 1:].reshape(-1))
+    unshifted = F.cross_entropy(logits.reshape(-1, vocab_size), token_ids.reshape(-1))
+    assert not torch.allclose(loss, unshifted, atol=1e-2), (
+        "检测到结果与不错位自抄 Loss 几乎相同！请检查是否错位切出 logits[:, :-1, :] 和 token_ids[:, 1:]"
+    )
+    assert torch.allclose(loss, expected, atol=1e-5), (
+        f"错位交叉熵 Loss 数值不一致：期望 {expected.item():.6f}，实际 {loss.item():.6f}"
+    )
+
+    # 再测一组随机 batch，确认通用 (B, T, V) 形状与精度一致
+    logits_rand = torch.randn(3, 5, 13, device=device)
+    ids_rand = torch.randint(0, 13, (3, 5), device=device)
+    loss_rand = compute_next_token_loss(logits_rand, ids_rand)
+    expected_rand = F.cross_entropy(logits_rand[:, :-1, :].reshape(-1, 13), ids_rand[:, 1:].reshape(-1))
+    assert loss_rand.ndim == 0, f"随机批次期望标量 Loss，实际 shape={tuple(loss_rand.shape)}"
+    assert torch.allclose(loss_rand, expected_rand, atol=1e-5), "随机批次错位交叉熵 Loss 数值不一致"
+
+
+SECTION_TITLES: dict[str, str] = {
+    "1": "Section 1: BPE 分词（单步高频对统计与合并）",
+    "2": "Section 2: Scaled Dot-Product Attention（缩放点积与因果掩码）",
+    "3": "Section 3: 现代组件（RMSNorm + RoPE + SwiGLU）",
+    "4": "Section 4: GQA + KV Cache（分组查询与增量缓存）",
+    "5": "Section 5: Next-Token Prediction（错位交叉熵 Loss）",
+}
+
+SECTION_CHECKS: dict[str, list[tuple[str, Callable[[torch.device], None]]]] = {
+    "1": [
+        ("Section 1 | bpe_count_and_merge_once", _check_bpe_count_and_merge_once),
+    ],
+    "2": [
+        ("Section 2 | scaled_dot_product_attention", _check_sdpa),
+    ],
+    "3": [
+        ("Section 3A | rms_norm", _check_rms_norm),
+        ("Section 3B | apply_rope", _check_apply_rope),
+        ("Section 3C | swiglu_ffn", _check_swiglu_ffn),
+    ],
+    "4": [
+        ("Section 4 | gqa_attention_with_kv_cache", _check_gqa_kv_cache),
+    ],
+    "5": [
+        ("Section 5 | compute_next_token_loss", _check_next_token_loss),
+    ],
+}
+
+
+def run_checks(section: str = "all", force_cpu: bool = False) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() and not force_cpu else "cpu")
-    print(f"Running Phase 2 attention & operator checks on {device}...\n")
+    target_sections = ["1", "2", "3", "4", "5"] if section == "all" else [section]
+    print(f"Running Phase 2 exercises on {device} | --section {section}\n")
 
-    checks = [
-        ("1. scaled_dot_product_attention", _check_sdpa),
-        ("2. rms_norm", _check_rms_norm),
-        ("3. apply_rope", _check_apply_rope),
-        ("4. gqa_attention_with_kv_cache", _check_gqa_kv_cache),
-    ]
+    total_passed = 0
+    total_checks = 0
 
-    passed = 0
-    for name, fn in checks:
-        try:
-            fn(device)
-            print(f"[PASS] {name}")
-            passed += 1
-        except NotImplementedError as exc:
-            print(f"[TODO] {name} -> {exc}")
-        except Exception as exc:
-            print(f"[FAIL] {name} -> {type(exc).__name__}: {exc}")
+    for sec in target_sections:
+        checks = SECTION_CHECKS[sec]
+        print(f"=== {SECTION_TITLES[sec]} ===")
+        sec_passed = 0
+        for name, fn in checks:
+            torch.manual_seed(42)
+            try:
+                fn(device)
+                print(f"[PASS] {name}")
+                sec_passed += 1
+            except NotImplementedError as exc:
+                print(f"[TODO] {name} -> {exc}")
+            except Exception as exc:
+                print(f"[FAIL] {name} -> {type(exc).__name__}: {exc}")
+        print(f"小节进度（Section {sec}）：{sec_passed}/{len(checks)} 已通过\n")
+        total_passed += sec_passed
+        total_checks += len(checks)
 
-    print(f"\n进度：{passed}/{len(checks)} 已通过")
+    if section == "all":
+        print(f"总进度：{total_passed}/{total_checks} 已通过")
+    elif total_passed == total_checks:
+        next_sec = int(section) + 1
+        if next_sec <= 5:
+            print(
+                f"🎉 Section {section} 全部通过！下一步进入 Section {next_sec} 演示：\n"
+                f"   uv run python phase2/00_components_demo.py --section {next_sec}"
+            )
+        else:
+            print(
+                "🎉 Section 5 全部通过！建议跑一次全量总验收：\n"
+                "   uv run python phase2/01_attention_exercises.py --section all"
+            )
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Phase 2 核心算子手写练习校验器")
+    parser = argparse.ArgumentParser(description="Phase 2 核心算子手写练习校验器（按 Section 1~5 对齐演示）")
+    parser.add_argument(
+        "--section",
+        choices=["1", "2", "3", "4", "5", "all"],
+        default="all",
+        help="选择校验的小节（1~5 或 all，默认 all）",
+    )
     parser.add_argument("--cpu", action="store_true", help="强制在 CPU 上运行校验")
     args = parser.parse_args()
-    run_checks(force_cpu=args.cpu)
+    run_checks(section=args.section, force_cpu=args.cpu)

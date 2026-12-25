@@ -1,6 +1,6 @@
 # Phase 4 真机实战手册：RTX 5060 Ti 16GB（DPO / GRPO）与 AutoDL 2 卡 DeepSpeed ZeRO
 
-> **前置条件**：请先在公司 Codespaces 上读完 [00_mental_model.md](00_mental_model.md)、跑完 [00_alignment_and_memory_demo.py](00_alignment_and_memory_demo.py)，并完成 [01_alignment_exercises.py](01_alignment_exercises.py)（4/4 通过）。
+> **前置条件**：请先在公司 Codespaces 上读完 [00_mental_model.md](00_mental_model.md)、按 1:1 节奏交替完成 [00_alignment_and_memory_demo.py](00_alignment_and_memory_demo.py) 与 [01_alignment_exercises.py](01_alignment_exercises.py) 的 4 个小节（全量 `5/5` 通过）。
 > 本手册用于**下班在家里 RTX 5060 Ti 16GB（WSL2 Ubuntu 24.04）** 跑真实 1.5B/3B 对齐实验，以及**周末按需租用 AutoDL 2 卡**实操 DeepSpeed ZeRO-2/ZeRO-3。
 
 ---

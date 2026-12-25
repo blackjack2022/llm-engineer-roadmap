@@ -3,9 +3,10 @@
 特点：
     - 零外部大模型下载，仅依赖 PyTorch / NumPy / Python 标准库；
     - 在公司 Codespaces CPU 上几秒即可跑通全部 4 个模块；
-    - 配合 `phase5/00_mental_model.md` 边读边跑效果最佳。
+    - 配合 `phase5/00_mental_model.md` 与 `phase5/01_quantization_exercises.py`，
+      严格按“学完 1 小节 → 立刻练 1 小节（1:1 闭环）”推进。
 
-用法示例：
+用法示例（每跑完 1 节，立刻去写对应 --section 练习校验）：
     uv run python phase5/00_quantization_and_perf_demo.py --section 1 --cpu
     uv run python phase5/00_quantization_and_perf_demo.py --section 2 --cpu
     uv run python phase5/00_quantization_and_perf_demo.py --section 3 --cpu
@@ -124,7 +125,11 @@ def run_section_1(device: torch.device) -> None:
 
     print(
         "\n结论：在整行 INT4 下，仅仅 1 个 50.0 就把尺子拉大到 7.14，导致前面 7 个正常小权重"
-        "全部被四舍五入碾成 0！\n"
+        "全部被四舍五入碾成 0！"
+    )
+    print(
+        "👉 [本节完！立刻动手校验] 完成 phase5/01_quantization_exercises.py 中的 Section 1 练习并运行："
+        "uv run python phase5/01_quantization_exercises.py --section 1\n"
     )
 
 
@@ -205,7 +210,11 @@ def run_section_2(device: torch.device) -> None:
 
     print(
         "\n结论：分组 INT4（group_size=32）仅增加了 0.5 bit/w 的 scale 开销（有效 4.50 bit/w，"
-        "相对 FP32 压缩 7.11x），就把离群值隔离在单个小组内，正常区 MSE 暴降一个数量级以上！\n"
+        "相对 FP32 压缩 7.11x），就把离群值隔离在单个小组内，正常区 MSE 暴降一个数量级以上！"
+    )
+    print(
+        "👉 [本节完！立刻动手校验] 完成 phase5/01_quantization_exercises.py 中的 Section 2 练习并运行："
+        "uv run python phase5/01_quantization_exercises.py --section 2\n"
     )
 
 
@@ -310,7 +319,11 @@ def run_section_3() -> None:
 
     print(
         "\n结论：对于主流 8GB～12GB Android 手机，1.5B～3B + Q4_K_M + n_ctx=2048~4096 "
-        "是兼顾内存安全（防 LMK）与流畅解码（25～55 Tokens/s 理论上限）的黄金甜点区间。\n"
+        "是兼顾内存安全（防 LMK）与流畅解码（25～55 Tokens/s 理论上限）的黄金甜点区间。"
+    )
+    print(
+        "👉 [本节完！立刻动手校验] 完成 phase5/01_quantization_exercises.py 中的 Section 3 练习并运行："
+        "uv run python phase5/01_quantization_exercises.py --section 3\n"
     )
 
 
@@ -455,7 +468,11 @@ def run_section_4(device: torch.device) -> None:
 
     print(
         "\n结论：在同样稀缺的 120 条样本和完全相同的极小网络容量下，借助 Teacher 软标签里的"
-        "类间相似“暗知识”，蒸馏后的 Student 泛化更稳、验证集 Loss 更低且准确率更接近 Teacher！\n"
+        "类间相似“暗知识”，蒸馏后的 Student 泛化更稳、验证集 Loss 更低且准确率更接近 Teacher！"
+    )
+    print(
+        "👉 [本节完！立刻动手校验] 完成 phase5/01_quantization_exercises.py 中的 Section 4 练习并运行："
+        "uv run python phase5/01_quantization_exercises.py --section 4\n"
     )
 
 

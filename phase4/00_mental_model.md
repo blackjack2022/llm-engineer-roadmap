@@ -1,6 +1,6 @@
 # Phase 4 第一性原理概念总骨架：后训练对齐与分布式显存账本
 
-> **阅读方式**：本文严格遵守“**零未定义术语**”与“**先发明动机，再看公式**”原则。每引入一个新缩写或术语，都会先走完**发明四问**（原始问题 → 笨办法为什么不行 → 一句话核心解法 → 工程/生活类比），再配小学算术级数字推演。建议每次精读 1～2 节，立刻去跑 `00_alignment_and_memory_demo.py` 对应的 `--section` 验证直觉。
+> **阅读方式**：本文严格遵守“**零未定义术语**”与“**先发明动机，再看公式**”原则。每引入一个新缩写或术语，都会先走完**发明四问**（原始问题 → 笨办法为什么不行 → 一句话核心解法 → 工程/生活类比），再配小学算术级数字推演。建议严格按 **“精读 1 节 → 跑 `00_alignment_and_memory_demo.py --section K` 验证直觉 → 立刻完成 `01_alignment_exercises.py --section K` 手写校验”** 的 1:1 节奏推进。
 
 ---
 
@@ -308,4 +308,4 @@ DPO 很适合“语气、安全、格式”这类人类主观偏好，但它有�
 3. 面试官给你一块白板：“算一下 7B 模型用 BF16 + AdamW 全参训练要多少静态显存？如果我只有 4 张 40GB 的卡，用 ZeRO-2 够不够？”（提示：用本文公式先自己算，再跑 `00_alignment_and_memory_demo.py --section 3` 核对！）
 4. 为什么 8 卡单机可以开 `TP=8`，但 2 台 8 卡机通常不开 `TP=16`，而是 `TP=8 + PP=2` 或 `TP=8 + DP=2`？
 
-> **下一步**：立刻运行 `uv run python phase4/00_alignment_and_memory_demo.py --section 1`（依次跑完 1～4），亲眼看到上面的公式变成跳动的真实数字！
+> **下一步（1:1 学练闭环）**：立刻从 Section 1 开始，每跑完一节 `uv run python phase4/00_alignment_and_memory_demo.py --section K`，马上动手完成并校验 `uv run python phase4/01_alignment_exercises.py --section K`（依次通关 1～4）！
