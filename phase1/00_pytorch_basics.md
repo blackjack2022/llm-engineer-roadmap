@@ -1,6 +1,6 @@
-# Step 3：PyTorch 核心 API 第一性原理入门教程（面向 Android / Kotlin 工程师）
+# Step 4：PyTorch 核心 API 第一性原理入门教程（面向 Android / Kotlin 工程师）
 
-> **阅读前提**：请先读完 [00_mental_model.md](00_mental_model.md)（熟悉“参数旋钮、Embedding 表、`(B, T, D)`、Padding+Mask、前向传播、Softmax、Loss、梯度与链式法则”）。
+> **阅读前提**：请先读完 [00_mental_model.md](00_mental_model.md)（地基概念）和 [00_python_for_kotlin_devs.md](00_python_for_kotlin_devs.md)（Python 切片/拆包/魔术方法速成）。
 >
 > **编写原则**：本教程不按文档字母表堆砌 API，而是严格按 **“为什么需要它 → 用法与 Shape 变化 → 常见踩坑”** 拆成 5 个递进模块，**绝不提前使用没解释过的概念**。
 >

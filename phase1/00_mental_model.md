@@ -181,4 +181,6 @@
 ---
 
 ## 下一步做什么？
-读完这份总骨架，你已经拥有了整个 Phase 1 完整的概念地图。现在去跑 [00_data_and_math_demo.py](00_data_and_math_demo.py)，用真实代码和数字亲眼印证 **NumPy 内存步长、JSONL 清洗、点积相似度、链式法则正负反馈、Softmax 温度系数与 KL 散度**！
+读完这份总骨架，你已经拥有了整个 Phase 1 完整的概念地图：
+1. **如果你对 Python 语法还不够熟**：先花 30 分钟过完 [00_python_for_kotlin_devs.md](00_python_for_kotlin_devs.md) + 跑通 [00_python_basics_demo.py](00_python_basics_demo.py) 和 [00_python_drills.py](00_python_drills.py)，扫清切片、`zip(*batch)`、`df[[...]]` 等写法障碍；
+2. **接着跑 [00_data_and_math_demo.py](00_data_and_math_demo.py)**，用真实代码和数字亲眼印证 **NumPy 内存步长、轴操作、JSONL 清洗、点积相似度、链式法则正负反馈、Softmax 温度系数与 KL 散度**！

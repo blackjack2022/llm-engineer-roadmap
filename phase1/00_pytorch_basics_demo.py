@@ -1,4 +1,4 @@
-"""Step 3 配套演示：1:1 对应 `00_pytorch_basics.md` 的 5 个核心模块。
+"""Step 4 配套演示：1:1 对应 `00_pytorch_basics.md` 的 5 个核心模块。
 
 零外部下载，在 GitHub Codespaces (CPU) 和家里 WSL2 RTX 5060 Ti (CUDA) 均可直接运行：
     uv run python phase1/00_pytorch_basics_demo.py --section 1   # 每次只跑 1 个模块
