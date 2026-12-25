@@ -1,4 +1,4 @@
-"""Step 2：第 1～2 周实操演示 —— NumPy 内存原理、Pandas/JSONL 数据清洗与核心数学直觉。
+"""Step 3：第 1～2 周实操演示 —— NumPy 内存原理、Pandas/JSONL 数据清洗与核心数学直觉。
 
 零外部下载，直接在 Codespaces (CPU) 或家里 WSL2 (GPU) 分段运行：
     uv run python phase1/00_data_and_math_demo.py --section 1   # NumPy shape/stride/广播 & 与 PyTorch 互转

@@ -6,9 +6,9 @@
 
 ## 当前断点（Hand-off，每次结束前花 2 分钟更新并 `git push`）
 
-- **当前阶段**：Phase 1 - 地基概念体系、PyTorch API 基础与渐进式实战
-- **刚刚完成**：搭建完成双端无缝脚手架、`AGENTS.md` 教学铁律与 Step 0～Step 7 完整零断层教程
-- **下次第一步**：按 `phase1/README.md` 顺序，先通读 `phase1/00_mental_model.md` → 分段运行 `00_data_and_math_demo.py` 与 `00_pytorch_basics_demo.py` → 从 6 道微操 `01a_micro_drills.py` 开始动手
+- **当前阶段**：Phase 1 - 地基概念体系、AI 核心 Python 速成与 PyTorch 渐进实战
+- **刚刚完成**：搭建完成双端无缝脚手架、`AGENTS.md` 教学铁律、全 5 阶段第一性原理教程，以及面向 Kotlin 工程师的 Python 速成三件套
+- **下次第一步**：先过完 `phase1/00_python_for_kotlin_devs.md` + 运行 `00_python_basics_demo.py` 并通关 `00_python_drills.py`（6/6），再继续 `00_data_and_math_demo.py`
 - **运行环境 / 数据位置**：Codespaces (CPU) / 家里 WSL2 (RTX 5060 Ti 16GB)
 
 ---
